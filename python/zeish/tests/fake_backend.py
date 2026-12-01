@@ -1,0 +1,466 @@
+"""In-process fake of the Zeish control plane and sandboxd, for the conformance suite.
+
+It implements the generated client method shapes (``fn(request, *, headers, timeout_ms)``)
+and runs commands with the local ``/bin/sh``, so exec semantics and tar transfers are
+exercised for real. Scenarios use ``${ROOT}`` (a temp dir here, a scratch dir in a real
+sandbox) for absolute paths. Faults are injected per RPC name.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import tempfile
+import time
+import uuid
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
+
+from zeish.cloud.control.v1 import internet_policy_pb2 as ipb
+from zeish.cloud.control.v1 import templates_pb2 as tpb
+from zeish.sandbox.control.v1 import control_pb2 as cpb
+from zeish.sandbox.data.v1 import data_pb2 as dpb
+from zeish.sandbox.exec.v1 import exec_pb2 as epb
+
+RUNNING = cpb.SANDBOX_STATE_RUNNING
+
+
+class Faults:
+    def __init__(self) -> None:
+        self._pending: dict[str, list[Code]] = defaultdict(list)
+        self.calls: dict[str, int] = defaultdict(int)
+
+    def inject(self, rpc: str, code: str, times: int = 1) -> None:
+        self._pending[rpc].extend([Code[code.upper()]] * times)
+
+    def check(self, rpc: str) -> None:
+        self.calls[rpc] += 1
+        if self._pending.get(rpc):
+            code = self._pending[rpc].pop(0)
+            raise ConnectError(code, f"injected {code.value} on {rpc}")
+
+
+def _now(offset: float = 0) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=offset)).isoformat().replace("+00:00", "Z")
+
+
+class FakeControl:
+    def __init__(self, backend: FakeBackend) -> None:
+        self._b = backend
+
+    def _auth(self, rpc: str, headers: Any) -> None:
+        self._b.faults.check(rpc)
+        if dict(headers or {}).get("x-api-key") != self._b.api_key:
+            raise ConnectError(Code.UNAUTHENTICATED, "bad api key")
+
+    def _get(self, sandbox_id: str) -> cpb.Sandbox:
+        sb = self._b.sandboxes.get(sandbox_id)
+        if sb is None or sb.status == cpb.SANDBOX_STATE_DESTROYED:
+            raise ConnectError(Code.NOT_FOUND, f"sandbox {sandbox_id} not found")
+        return sb
+
+    async def create_sandbox(self, req: cpb.CreateSandboxRequest, *, headers=None, timeout_ms=None):
+        self._auth("create_sandbox", headers)
+        if not req.name or not req.template_id:
+            raise ConnectError(Code.INVALID_ARGUMENT, "name and template_id are required")
+        sb = self._b.new_sandbox(req.name, req.template_id, dict(req.labels))
+        return cpb.CreateSandboxResponse(sandbox=sb)
+
+    async def get_sandbox(self, req, *, headers=None, timeout_ms=None):
+        self._auth("get_sandbox", headers)
+        sb = self._get(req.id)
+        self._b.advance(sb)
+        return cpb.GetSandboxResponse(sandbox=sb)
+
+    async def list_sandboxes(self, req, *, headers=None, timeout_ms=None):
+        self._auth("list_sandboxes", headers)
+        live = [s for s in self._b.sandboxes.values() if s.status != cpb.SANDBOX_STATE_DESTROYED]
+        return cpb.ListSandboxesResponse(sandboxes=live)
+
+    async def delete_sandbox(self, req, *, headers=None, timeout_ms=None):
+        self._auth("delete_sandbox", headers)
+        sb = self._get(req.id)
+        sb.status = cpb.SANDBOX_STATE_DESTROYED
+        return cpb.DeleteSandboxResponse(sandbox=sb)
+
+    async def clone_sandbox(self, req, *, headers=None, timeout_ms=None):
+        self._auth("clone_sandbox", headers)
+        src = self._get(req.id)
+        sb = self._b.new_sandbox(req.name, src.template_id, dict(src.labels))
+        # A clone carries the source's disk: copy its workspace.
+        shutil.copytree(self._b.workspace(src.id), self._b.workspace(sb.id), dirs_exist_ok=True)
+        return cpb.CloneSandboxResponse(sandbox=sb)
+
+    async def get_sandbox_access(self, req, *, headers=None, timeout_ms=None):
+        self._auth("get_sandbox_access", headers)
+        sb = self._get(req.id)
+        if sb.status != RUNNING:
+            raise ConnectError(Code.INVALID_ARGUMENT, "Sandbox has no live runtime")
+        token = f"tok-{uuid.uuid4().hex[:8]}"
+        self._b.tokens[sb.id] = token
+        return cpb.GetSandboxAccessResponse(
+            sandbox_rpc_url=f"fake://{sb.id}", token=token, expires_at=_now(self._b.token_ttl)
+        )
+
+    async def create_snapshot(self, req, *, headers=None, timeout_ms=None):
+        self._auth("create_snapshot", headers)
+        self._get(req.id)
+        snap = cpb.Snapshot(
+            id=f"snap-{uuid.uuid4().hex[:8]}", sandbox_id=req.id, display_name=req.display_name,
+            status="pending", created_at=_now(),
+        )
+        self._b.snapshots[req.id].append(snap)
+        return cpb.CreateSnapshotResponse(snapshot=snap)
+
+    async def list_snapshots(self, req, *, headers=None, timeout_ms=None):
+        self._auth("list_snapshots", headers)
+        for s in self._b.snapshots[req.id]:
+            s.status = "ready"  # ready on the next look
+        return cpb.ListSnapshotsResponse(snapshots=self._b.snapshots[req.id])
+
+    async def delete_snapshot(self, req, *, headers=None, timeout_ms=None):
+        self._auth("delete_snapshot", headers)
+        self._b.snapshots[req.id] = [s for s in self._b.snapshots[req.id] if s.id != req.snapshot_id]
+        return cpb.DeleteSnapshotResponse()
+
+
+class FakeTemplates:
+    def __init__(self, backend: FakeBackend) -> None:
+        self._b = backend
+
+    async def get_template(self, req, *, headers=None, timeout_ms=None):
+        self._b.faults.check("get_template")
+        return tpb.GetTemplateResponse(template=tpb.Template(id=req.id, name=req.id))
+
+    async def list_templates(self, req, *, headers=None, timeout_ms=None):
+        return tpb.ListTemplatesResponse(templates=[tpb.Template(id="tmpl-fake", name="fake")])
+
+
+class FakePolicies:
+    def __init__(self, backend: FakeBackend) -> None:
+        self._b = backend
+
+    async def update_sandbox_policy(self, req: ipb.InternetPolicyRequest, *, headers=None, timeout_ms=None):
+        self._b.faults.check("update_sandbox_policy")
+        self._b.policy_rules[req.sandbox_id] = req.json
+        return ipb.InternetPolicyResponse()
+
+
+# -- sandboxd --------------------------------------------------------------------------------
+
+
+class _Execution:
+    def __init__(self, exec_id: str, spec: epb.CommandSpec) -> None:
+        self.id = exec_id
+        self.spec = spec
+        self.out = {epb.OUTPUT_STREAM_STDOUT: bytearray(), epb.OUTPUT_STREAM_STDERR: bytearray()}
+        self.state = epb.EXECUTION_STATE_RUNNING
+        self.exit_code = 0
+        self.signal = 0
+        self.started_ms = int(time.time() * 1000)
+        self.ended_ms = 0
+        self.changed = asyncio.Condition()
+        self.proc: asyncio.subprocess.Process | None = None
+
+    def proto(self) -> epb.Execution:
+        return epb.Execution(
+            execution_id=self.id, state=self.state, exit_code=self.exit_code, term_signal=self.signal,
+            started_at_unix_ms=self.started_ms, ended_at_unix_ms=self.ended_ms, spec=self.spec,
+            stdout_tail=bytes(self.out[1][-4096:]), stderr_tail=bytes(self.out[2][-4096:]),
+            stdout_bytes=len(self.out[1]), stderr_bytes=len(self.out[2]),
+        )
+
+    def exited(self, truncated: bool = False) -> epb.ExecEvent:
+        return epb.ExecEvent(exited=epb.RunExited(
+            state=self.state, exit_code=self.exit_code, term_signal=self.signal,
+            ended_at_unix_ms=self.ended_ms, output_truncated=truncated,
+        ))
+
+
+class FakeExec:
+    def __init__(self, backend: FakeBackend, sandbox_id: str) -> None:
+        self._b = backend
+        self._sid = sandbox_id
+
+    def _auth(self, rpc: str, headers: Any) -> None:
+        self._b.faults.check(f"exec.{rpc}")
+        if dict(headers or {}).get("authorization") != f"Bearer {self._b.tokens.get(self._sid)}":
+            raise ConnectError(Code.UNAUTHENTICATED, "data-plane token rejected")
+
+    async def _spawn(self, spec: epb.CommandSpec, keep_stdin: bool) -> _Execution:
+        x = _Execution(uuid.uuid4().hex[:12], spec)
+        self._b.executions[x.id] = x
+        argv = ["/bin/sh", "-c", spec.shell] if spec.shell else list(spec.argv)
+        cwd = self._b.workspace(self._sid)
+        if spec.working_dir:
+            cwd = Path(spec.working_dir) if spec.working_dir.startswith("/") else cwd / spec.working_dir
+        try:
+            x.proc = await asyncio.create_subprocess_exec(
+                *argv, cwd=cwd, env={**os.environ, **dict(spec.env)},
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as err:
+            x.state, x.exit_code, x.ended_ms = epb.EXECUTION_STATE_FAILED_TO_START, 127, int(time.time() * 1000)
+            x.out[2] += str(err).encode()
+            return x
+        if spec.stdin:
+            x.proc.stdin.write(spec.stdin)
+        if not keep_stdin or spec.stdin:
+            x.proc.stdin.close()
+        asyncio.get_running_loop().create_task(self._pump(x))
+        return x
+
+    async def _pump(self, x: _Execution) -> None:
+        async def read(stream: asyncio.StreamReader, which: int) -> None:
+            while chunk := await stream.read(65536):
+                async with x.changed:
+                    x.out[which] += chunk
+                    x.changed.notify_all()
+
+        assert x.proc is not None
+        readers = asyncio.gather(read(x.proc.stdout, 1), read(x.proc.stderr, 2))
+        timed_out = False
+        try:
+            timeout = x.spec.timeout_ms / 1000 if x.spec.timeout_ms else None
+            await asyncio.wait_for(x.proc.wait(), timeout)
+        except asyncio.TimeoutError:
+            timed_out = True
+            x.proc.kill()
+            await x.proc.wait()
+        await readers
+        async with x.changed:
+            rc = x.proc.returncode or 0
+            if timed_out:
+                x.state = epb.EXECUTION_STATE_TIMED_OUT
+            elif rc < 0:
+                x.state, x.signal = epb.EXECUTION_STATE_SIGNALED, -rc
+            else:
+                x.state, x.exit_code = epb.EXECUTION_STATE_EXITED, rc
+            x.ended_ms = int(time.time() * 1000)
+            x.changed.notify_all()
+
+    async def _follow(self, x: _Execution, from_offset: int, cap: int | None, resp_cls: Any):
+        sent = {1: from_offset, 2: from_offset}
+        total = 0
+        truncated = False
+        yield resp_cls(event=epb.ExecEvent(started=epb.RunStarted(execution_id=x.id, started_at_unix_ms=x.started_ms)))
+        while True:
+            async with x.changed:
+                done = x.state != epb.EXECUTION_STATE_RUNNING
+                pending = [(w, bytes(x.out[w][sent[w]:]), sent[w]) for w in (1, 2) if len(x.out[w]) > sent[w]]
+                if not pending and not done:
+                    await x.changed.wait()
+                    continue
+            for which, data, off in pending:
+                sent[which] = off + len(data)
+                if cap is not None and total + len(data) > cap:
+                    truncated = True
+                    continue
+                total += len(data)
+                if self._b.drop_stream_after is not None and total > self._b.drop_stream_after:
+                    self._b.drop_stream_after = None
+                    raise ConnectError(Code.UNAVAILABLE, "injected stream drop")
+                yield resp_cls(event=epb.ExecEvent(output=epb.OutputChunk(stream=which, data=data, offset=off)))
+            if done and all(len(x.out[w]) <= sent[w] for w in (1, 2)):
+                yield resp_cls(event=x.exited(truncated))
+                return
+
+    async def run(self, req: epb.RunRequest, *, headers=None, timeout_ms=None):
+        self._auth("run", headers)
+        x = await self._spawn(req.spec, keep_stdin=False)
+        async for msg in self._follow(x, 0, self._b.run_cap, epb.RunResponse):
+            yield msg
+
+    async def attach(self, req: epb.AttachRequest, *, headers=None, timeout_ms=None):
+        self._auth("attach", headers)
+        x = self._exec(req.execution_id)
+        async for msg in self._follow(x, req.from_offset, None, epb.AttachResponse):
+            yield msg
+
+    def _exec(self, exec_id: str) -> _Execution:
+        if exec_id not in self._b.executions:
+            raise ConnectError(Code.NOT_FOUND, f"execution {exec_id} not found")
+        return self._b.executions[exec_id]
+
+    async def start(self, req, *, headers=None, timeout_ms=None):
+        self._auth("start", headers)
+        x = await self._spawn(req.spec, keep_stdin=True)
+        return epb.StartResponse(execution=x.proto())
+
+    async def get(self, req, *, headers=None, timeout_ms=None):
+        self._auth("get", headers)
+        return epb.GetResponse(execution=self._exec(req.execution_id).proto())
+
+    async def list(self, req, *, headers=None, timeout_ms=None):
+        self._auth("list", headers)
+        xs = [x.proto() for x in self._b.executions.values()]
+        return epb.ListResponse(executions=xs)
+
+    async def wait(self, req, *, headers=None, timeout_ms=None):
+        self._auth("wait", headers)
+        x = self._exec(req.execution_id)
+        try:
+            async with x.changed:
+                await asyncio.wait_for(
+                    x.changed.wait_for(lambda: x.state != epb.EXECUTION_STATE_RUNNING),
+                    req.deadline_ms / 1000 if req.deadline_ms else None,
+                )
+        except asyncio.TimeoutError:
+            pass
+        return epb.WaitResponse(execution=x.proto())
+
+    async def send_input(self, req, *, headers=None, timeout_ms=None):
+        self._auth("send_input", headers)
+        x = self._exec(req.execution_id)
+        assert x.proc is not None and x.proc.stdin is not None
+        if req.data:
+            x.proc.stdin.write(req.data)
+            await x.proc.stdin.drain()
+        if req.close_stdin:
+            x.proc.stdin.close()
+        return epb.SendInputResponse(stdin_bytes=len(req.data))
+
+    async def signal(self, req, *, headers=None, timeout_ms=None):
+        self._auth("signal", headers)
+        x = self._exec(req.execution_id)
+        if x.proc and x.proc.returncode is None:
+            x.proc.kill() if req.signal == epb.SIGNAL_KILL else x.proc.terminate()
+            await x.proc.wait()
+        return epb.SignalResponse(execution=x.proto())
+
+
+class FakeData:
+    """``data.v1`` over the sandbox's workspace directory (jailed)."""
+
+    def __init__(self, backend: FakeBackend, sandbox_id: str) -> None:
+        self._b = backend
+        self._root = backend.workspace(sandbox_id)
+        self._exec = FakeExec(backend, sandbox_id)
+
+    def _path(self, rel: str) -> Path:
+        p = (self._root / rel.lstrip("/")).resolve()
+        if not p.is_relative_to(self._root.resolve()):
+            raise ConnectError(Code.PERMISSION_DENIED, "path escapes the workspace")
+        return p
+
+    def _meta(self, p: Path) -> dpb.FileMetadata:
+        st = p.lstat()
+        kind = dpb.FILE_TYPE_DIRECTORY if p.is_dir() else dpb.FILE_TYPE_FILE
+        return dpb.FileMetadata(
+            path=str(p.relative_to(self._root.resolve())), name=p.name, type=kind,
+            size_bytes=st.st_size, mode=st.st_mode & 0o777, modified_at_unix_ms=int(st.st_mtime * 1000),
+        )
+
+    def _existing(self, rel: str) -> Path:
+        p = self._path(rel)
+        if not p.exists():
+            raise ConnectError(Code.NOT_FOUND, f"{rel} not found")
+        return p
+
+    async def read_file_stream(self, req, *, headers=None, timeout_ms=None):
+        self._exec._auth("read_file_stream", headers)
+        data = self._existing(req.path).read_bytes()
+        for off in range(0, len(data), 65536):
+            yield dpb.ReadFileStreamResponse(data=data[off : off + 65536], offset=off)
+        yield dpb.ReadFileStreamResponse(eof=True, offset=len(data))
+
+    async def write_file_stream(self, requests, *, headers=None, timeout_ms=None):
+        self._exec._auth("write_file_stream", headers)
+        p: Path | None = None
+        buf = bytearray()
+        async for chunk in requests:
+            p = self._path(chunk.path)
+            buf += chunk.data
+        assert p is not None
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(bytes(buf))
+        return dpb.WriteFileStreamResponse(metadata=self._meta(p))
+
+    async def list_directory(self, req, *, headers=None, timeout_ms=None):
+        self._exec._auth("list_directory", headers)
+        p = self._existing(req.path or ".")
+        it = p.rglob("*") if req.recursive else p.iterdir()
+        return dpb.ListDirectoryResponse(entries=[self._meta(c) for c in sorted(it)])
+
+    async def stat_path(self, req, *, headers=None, timeout_ms=None):
+        self._exec._auth("stat_path", headers)
+        return dpb.StatPathResponse(metadata=self._meta(self._existing(req.path)))
+
+    async def make_directory(self, req, *, headers=None, timeout_ms=None):
+        self._exec._auth("make_directory", headers)
+        p = self._path(req.path)
+        p.mkdir(parents=True, exist_ok=True)
+        return dpb.MakeDirectoryResponse(metadata=self._meta(p))
+
+    async def remove_path(self, req, *, headers=None, timeout_ms=None):
+        self._exec._auth("remove_path", headers)
+        p = self._path(req.path)
+        if not p.exists():
+            return dpb.RemovePathResponse(removed=False)
+        shutil.rmtree(p) if p.is_dir() else p.unlink()
+        return dpb.RemovePathResponse(removed=True)
+
+
+class _Plane:
+    def __init__(self, backend: FakeBackend, sandbox_id: str) -> None:
+        self.exec = FakeExec(backend, sandbox_id)
+        self.data = FakeData(backend, sandbox_id)
+
+
+class FakeBackend:
+    def __init__(self, api_key: str = "test-key", *, ready_after: int = 1, token_ttl: float = 600) -> None:
+        self.api_key = api_key
+        self.ready_after = ready_after
+        self.token_ttl = token_ttl
+        self.faults = Faults()
+        self.sandboxes: dict[str, cpb.Sandbox] = {}
+        self.snapshots: dict[str, list[cpb.Snapshot]] = defaultdict(list)
+        self.policy_rules: dict[str, str] = {}
+        self.tokens: dict[str, str] = {}
+        self.executions: dict[str, _Execution] = {}
+        self._polls: dict[str, int] = defaultdict(int)
+        self.run_cap: int | None = 8 << 20
+        self.drop_stream_after: int | None = None
+        self._tmp = Path(tempfile.mkdtemp(prefix="zeish-fake-"))
+        self.root = self._tmp / "root"
+        self.root.mkdir()
+        self.control = FakeControl(self)
+        self.templates = FakeTemplates(self)
+        self.policies = FakePolicies(self)
+
+    def new_sandbox(self, name: str, template_id: str, labels: dict[str, str]) -> cpb.Sandbox:
+        sb = cpb.Sandbox(
+            id=f"sbx-{uuid.uuid4().hex[:8]}", name=name, template_id=template_id, labels=labels,
+            status=cpb.SANDBOX_STATE_CREATING, created_at=_now(),
+        )
+        self.sandboxes[sb.id] = sb
+        self.workspace(sb.id).mkdir(parents=True, exist_ok=True)
+        return sb
+
+    def advance(self, sb: cpb.Sandbox) -> None:
+        self._polls[sb.id] += 1
+        if sb.status == cpb.SANDBOX_STATE_CREATING and self._polls[sb.id] >= self.ready_after:
+            sb.status = RUNNING
+
+    def workspace(self, sandbox_id: str) -> Path:
+        return self._tmp / "ws" / sandbox_id
+
+    def data_plane(self, url: str) -> _Plane:
+        return _Plane(self, url.removeprefix("fake://"))
+
+    def expire_tokens(self) -> None:
+        """Rotate every data-plane token server-side (cached client tokens now fail)."""
+        for k in self.tokens:
+            self.tokens[k] = f"rotated-{uuid.uuid4().hex[:6]}"
+
+    async def aclose(self) -> None:
+        for x in self.executions.values():
+            if x.proc and x.proc.returncode is None:
+                x.proc.kill()
+        shutil.rmtree(self._tmp, ignore_errors=True)

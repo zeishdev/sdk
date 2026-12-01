@@ -1,0 +1,9 @@
+id: hooks
+summary: features waiting on server APIs fail loudly with not_supported until they land
+  (update these expectations when P1-3 / P1-4 ship).
+needs: []
+steps:
+  - sandbox.create: { snapshot: "snap-anything" }
+    expect: { error: not_supported }
+  - templates.from_image: { image: "python:3.12-slim" }
+    expect: { error: not_supported }

@@ -1,0 +1,12 @@
+# Python codegen for the zeish SDK. Plugin versions are pinned: the protobuf
+# plugin version must match the `protobuf` runtime floor in zeish/pyproject.toml
+# (generated code refuses an older runtime), and connectrpc/python must match
+# the `connect-python` runtime pin.
+version: v2
+plugins:
+  - remote: buf.build/protocolbuffers/python:v36.2
+    out: zeish/src
+  - remote: buf.build/protocolbuffers/pyi:v36.2
+    out: zeish/src
+  - remote: buf.build/connectrpc/python:v0.9.0
+    out: zeish/src

@@ -1,0 +1,12 @@
+id: files-workspace
+summary: the workspace API reads and writes paths relative to /workspace.
+needs: [sandbox]
+steps:
+  - files.write: { path: "notes/hello.txt", content: "hi there" }
+  - files.read: { path: "notes/hello.txt" }
+    expect: { content: "hi there" }
+  - files.exists: { path: "notes/missing.txt" }
+    expect: { value: false }
+  - files.remove: { path: "notes", recursive: true }
+  - files.exists: { path: "notes/hello.txt" }
+    expect: { value: false }

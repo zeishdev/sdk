@@ -1,0 +1,10 @@
+id: exec-stream
+summary: stream() yields Started, ordered Output chunks, then exactly one Exited; a dropped
+  stream after start is resumed through Attach without losing or repeating bytes.
+needs: [sandbox]
+steps:
+  - exec.stream: { cmd: "for i in 1 2 3; do echo line$i; done" }
+    expect: { first: started, last: exited, exit_code: 0, stdout: "line1\nline2\nline3\n" }
+  - fault.drop_stream_after_bytes: 4096        # fake target only
+  - exec.stream: { cmd: "i=0; while [ $i -lt 2000 ]; do echo row-$i; i=$((i+1)); done" }
+    expect: { exit_code: 0, stdout_lines: 2000, stdout_last_line: "row-1999" }

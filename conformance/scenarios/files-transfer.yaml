@@ -1,0 +1,23 @@
+id: files-transfer
+summary: upload/download move files and directory trees to and from any absolute path,
+  preserving content and mode; large payloads stream in chunks.
+needs: [sandbox]
+steps:
+  - files.upload: { local_file: { content: "hello\n", mode: "755" }, remote: "${ROOT}/in/a/b/script.sh" }
+  - exec.run: { cmd: "cat ${ROOT}/in/a/b/script.sh; stat -c %a ${ROOT}/in/a/b/script.sh 2>/dev/null || stat -f %Lp ${ROOT}/in/a/b/script.sh" }
+    expect: { stdout: "hello\n755\n" }
+  - files.upload:
+      local_tree: { "x.txt": "x", "sub/y.txt": "y", "sub/deeper/z.txt": "z" }
+      remote: "${ROOT}/tree"
+  - exec.run: { cmd: "cd ${ROOT}/tree && find . -type f | sort" }
+    expect: { stdout: "./sub/deeper/z.txt\n./sub/y.txt\n./x.txt\n" }
+  - files.download: { remote: "${ROOT}/tree" }
+    expect: { tree: { "x.txt": "x", "sub/y.txt": "y", "sub/deeper/z.txt": "z" } }
+  - files.download: { remote: "${ROOT}/in/a/b/script.sh" }
+    expect: { content: "hello\n" }
+  - files.download: { remote: "${ROOT}/does/not/exist" }
+    expect: { error: file_not_found }
+  # > 1 MiB goes through Start+SendInput; > 8 MiB exceeds Run's output cap on the way back.
+  - files.upload: { local_file: { random_bytes: 9437184, seed: 7 }, remote: "${ROOT}/big.bin" }
+  - files.download: { remote: "${ROOT}/big.bin" }
+    expect: { random_bytes: 9437184, seed: 7 }

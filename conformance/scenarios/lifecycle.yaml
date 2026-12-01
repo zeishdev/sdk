@@ -1,0 +1,12 @@
+id: lifecycle
+summary: clone carries disk state; snapshots become ready; destroy is idempotent.
+needs: [sandbox]
+steps:
+  - files.write: { path: "state.txt", content: "parent" }
+  - sandbox.snapshot: { name: conformance }
+    expect: { status: ready }
+  - sandbox.clone: { as: child }
+  - files.read: { path: "state.txt", sandbox: child }
+    expect: { content: "parent" }
+  - sandbox.destroy: { sandbox: child }
+  - sandbox.destroy: { sandbox: child }

@@ -1,0 +1,13 @@
+# uv workspace for the Zeish Python packages. See docs/sdk-architecture.md.
+[tool.uv.workspace]
+members = ["zeish", "harbor-zeish"]
+
+[tool.uv]
+dev-dependencies = ["pytest>=8", "pytest-asyncio>=0.24", "pyyaml>=6", "ruff>=0.8"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["zeish/src/zeish/sandbox", "zeish/src/zeish/cloud", "zeish/src/zeish/_proto_ref.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]

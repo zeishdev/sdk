@@ -1,0 +1,26 @@
+[project]
+name = "harbor-zeish"
+version = "0.1.0"
+description = "Harbor environment provider for Zeish microVM sandboxes"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+  "zeish>=0.1,<0.2",
+  "harbor>=0.27,<0.28",
+]
+
+[tool.uv.sources]
+zeish = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/harbor_zeish"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

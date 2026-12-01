@@ -1,0 +1,20 @@
+id: exec-run
+summary: run() collects stdout and stderr separately and reports a typed exit state.
+needs: [sandbox]
+steps:
+  - exec.run: { cmd: "printf out; printf err >&2; exit 3" }
+    expect: { state: exited, exit_code: 3, stdout: "out", stderr: "err" }
+  - exec.run: { argv: ["printf", "%s|", "a b", "c"] }
+    expect: { state: exited, exit_code: 0, stdout: "a b|c|" }
+  - exec.run: { cmd: "cat", stdin: "piped input" }
+    expect: { exit_code: 0, stdout: "piped input" }
+  - exec.run: { cmd: "printf %s \"$GREETING\"", env: { GREETING: hello } }
+    expect: { stdout: "hello" }
+  - exec.run: { cmd: "mkdir -p ${ROOT}/wd && cd ${ROOT}/wd && pwd -P > here; cat here" }
+    expect: { exit_code: 0, stdout_contains: "/wd" }
+  - exec.run: { cmd: "pwd -P", cwd: "${ROOT}/wd" }
+    expect: { stdout_contains: "/wd" }
+  - exec.run: { cmd: "sleep 5", timeout_ms: 300 }
+    expect: { state: timed_out }
+  - exec.run: { argv: ["/definitely/not/a/binary"] }
+    expect: { not_ok: true }
