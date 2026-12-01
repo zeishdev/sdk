@@ -5,6 +5,8 @@ on:
     paths:
       - "contracts/**"
       - ".github/workflows/contracts.yml"
+      - "scripts/detect-contract-inputs.sh"
+      - "scripts/test-detect-contract-inputs.sh"
       - "scripts/verify-contract-release.mjs"
       - "scripts/verify-generated-contracts.mjs"
   push:
@@ -12,6 +14,8 @@ on:
     paths:
       - "contracts/**"
       - ".github/workflows/contracts.yml"
+      - "scripts/detect-contract-inputs.sh"
+      - "scripts/test-detect-contract-inputs.sh"
       - "scripts/verify-contract-release.mjs"
       - "scripts/verify-generated-contracts.mjs"
   workflow_dispatch:
@@ -24,6 +28,22 @@ permissions:
   contents: read
 
 jobs:
+  detect:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 5
+    outputs:
+      rest: ${{ steps.inputs.outputs.rest }}
+      sandboxd: ${{ steps.inputs.outputs.sandboxd }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Test contract input detection
+        run: bash scripts/test-detect-contract-inputs.sh
+      - name: Detect contract inputs
+        id: inputs
+        run: bash scripts/detect-contract-inputs.sh >> "$GITHUB_OUTPUT"
+
   provider:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
@@ -44,7 +64,8 @@ jobs:
           pnpm test
 
   rest:
-    if: ${{ hashFiles('contracts/zeish-public/v1/openapi.json') != '' }}
+    needs: detect
+    if: ${{ needs.detect.outputs.rest == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     env:
@@ -91,7 +112,8 @@ jobs:
           if-no-files-found: error
 
   sandboxd:
-    if: ${{ hashFiles('contracts/sandboxd/buf.yaml') != '' }}
+    needs: detect
+    if: ${{ needs.detect.outputs.sandboxd == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
