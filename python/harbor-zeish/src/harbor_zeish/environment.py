@@ -164,10 +164,15 @@ class ZeishEnvironment(BaseEnvironment):
             timeout=timeout_sec,
             user=self._resolve_user(user),
         )
-        # Harbor's ExecResult represents process outcome as an integer. Keep
-        # non-zero exits as results; reserve a conventional timeout code for
-        # Zeish's typed timed_out state.
-        exit_code = 124 if result.state == "timed_out" else result.exit_code
+        # The protocol defines exit_code only for normal exits.
+        if result.state == "exited":
+            exit_code = result.exit_code
+        elif result.state == "timed_out":
+            exit_code = 124
+        elif result.state == "signaled":
+            exit_code = 128 + max(result.signal, 0)
+        else:
+            exit_code = result.exit_code or 1
         return ExecResult(stdout=result.stdout, stderr=result.stderr, return_code=exit_code)
 
     async def upload_file(self, source_path: Path | str, target_path: str) -> None:

@@ -131,6 +131,33 @@ async def test_exec_preserves_harbor_user_and_phase_environment(tmp_path: Path) 
     }
 
 
+@pytest.mark.parametrize(
+    ("sdk_result", "return_code"),
+    [
+        (SDKExecResult(exit_code=0, state="signaled", signal=9), 137),
+        (SDKExecResult(exit_code=0, state="signaled"), 128),
+        (SDKExecResult(exit_code=0, state="timed_out"), 124),
+        (SDKExecResult(exit_code=0, state="failed_to_start"), 1),
+        (SDKExecResult(exit_code=0, state="unknown"), 1),
+        (SDKExecResult(exit_code=7, state="exited"), 7),
+    ],
+)
+@pytest.mark.asyncio
+async def test_exec_reports_unsuccessful_terminal_states(
+    tmp_path: Path, sdk_result: SDKExecResult, return_code: int
+) -> None:
+    class FakeExec:
+        async def run(self, command, **kwargs):
+            return sdk_result
+
+    class FakeSandbox:
+        exec = FakeExec()
+
+    environment = make_environment(tmp_path)
+    environment._sandbox = FakeSandbox()
+    assert (await environment.exec("command")).return_code == return_code
+
+
 @pytest.mark.asyncio
 async def test_stop_without_delete_keeps_live_sandbox(tmp_path: Path, monkeypatch) -> None:
     calls: dict[str, object] = {}

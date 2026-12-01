@@ -306,3 +306,26 @@ def test_missing_credentials_is_a_clear_error(monkeypatch: pytest.MonkeyPatch, t
     monkeypatch.setenv("HOME", str(tmp_path))
     with pytest.raises(ValueError, match="ZEISH_API_KEY"):
         zeish.ClientOptions.resolve()
+
+
+@pytest.mark.parametrize("source", ["environment", "config"])
+def test_explicit_bearer_overrides_ambient_api_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("ZEISH_API_KEY", raising=False)
+    monkeypatch.setenv("ZEISH_ACCESS_TOKEN", "ambient-bearer")
+    if source == "environment":
+        monkeypatch.setenv("ZEISH_API_KEY", "ambient-api-key")
+    else:
+        config = tmp_path / ".config" / "zeish.env"
+        config.parent.mkdir()
+        config.write_text("ZEISH_API_KEY=ambient-api-key\n")
+
+    assert zeish.ClientOptions.resolve(bearer_token="explicit").auth_headers() == {
+        "authorization": "Bearer explicit",
+        "x-zeish-client": "python",
+    }
+    assert zeish.ClientOptions.resolve(api_key="explicit").auth_headers()["x-api-key"] == "explicit"
+    with pytest.raises(ValueError, match="either api_key= or bearer_token="):
+        zeish.ClientOptions.resolve(api_key="explicit", bearer_token="explicit")

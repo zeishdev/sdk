@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -36,6 +37,7 @@ _ACCESS_SKEW = 30.0
 _TERMINAL = {"failed", "destroying", "destroyed"}
 EPHEMERAL_LABEL = "zeish.dev/ephemeral"
 TTL_LABEL = "zeish.dev/ttl-seconds"
+_LOGGER = logging.getLogger(__name__)
 
 
 # -- models ----------------------------------------------------------------------------
@@ -266,52 +268,62 @@ class AsyncSandbox:
 
     async def wait_ready(self, timeout: float | None = None) -> AsyncSandbox:  # noqa: ASYNC109
         """Wait until the sandbox is running and its guest agent runs a successful exec."""
-        budget = asyncio.timeout(self._client.options.ready_timeout if timeout is None else timeout)
+        budget = self._client.options.ready_timeout if timeout is None else timeout
         pending = f"sandbox {self.id} control plane"
-        delay = 0.1
-        try:
-            async with budget:
-                while (status := self.info.status) != "running":
-                    if status in _TERMINAL:
-                        raise InvalidRequestError(
-                            f"sandbox {self.id} is {status}: "
-                            f"{self.info.last_error or 'no error reported'}",
-                            code="failed_precondition",
-                        )
-                    pending = f"sandbox {self.id} stuck in {status}"
-                    await asyncio.sleep(delay)
-                    delay = min(delay * 2, 2.0)
-                    await self.refresh()
 
-                pending = f"sandbox {self.id} data plane"
-                delay = 0.1
-                while True:
-                    try:
-                        await self._access.grant(force=True)
-                        probe = await self.exec.run(["true"])
-                        if probe.ok:
-                            return self
-                        detail = f"probe {probe.state} (exit {probe.exit_code})"
-                    except (UnavailableError, InvalidRequestError, NotFoundError) as err:
-                        # "no live runtime" and proxyd 404/503 until routes converge.
-                        detail = str(err)
-                    pending = f"sandbox {self.id} data plane: {detail}"
-                    await asyncio.sleep(delay)
-                    delay = min(delay * 2, 2.0)
-        except TimeoutError as err:
-            if not budget.expired():
-                raise
-            raise ReadyTimeoutError(f"timed out waiting: {pending}") from err
+        async def probe_until_ready() -> AsyncSandbox:
+            nonlocal pending
+            delay = 0.1
+            while (status := self.info.status) != "running":
+                if status in _TERMINAL:
+                    raise InvalidRequestError(
+                        f"sandbox {self.id} is {status}: "
+                        f"{self.info.last_error or 'no error reported'}",
+                        code="failed_precondition",
+                    )
+                pending = f"sandbox {self.id} stuck in {status}"
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 2.0)
+                await self.refresh()
+
+            pending = f"sandbox {self.id} data plane"
+            delay = 0.1
+            while True:
+                try:
+                    await self._access.grant(force=True)
+                    probe = await self.exec.run(["true"])
+                    if probe.ok:
+                        return self
+                    detail = f"probe {probe.state} (exit {probe.exit_code})"
+                except (UnavailableError, InvalidRequestError, NotFoundError) as err:
+                    # "no live runtime" and proxyd 404/503 until routes converge.
+                    detail = str(err)
+                pending = f"sandbox {self.id} data plane: {detail}"
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 2.0)
+
+        task = asyncio.create_task(probe_until_ready())
+        try:
+            done, _ = await asyncio.wait({task}, timeout=budget)
+            if done:
+                return task.result()
+            raise ReadyTimeoutError(f"timed out waiting: {pending}")
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _ready_or_destroy(self) -> AsyncSandbox:
         """Wait on a newly created sandbox and clean it up on failure."""
         try:
             return await self.wait_ready()
-        except BaseException as err:
+        except BaseException:
             try:
                 await asyncio.shield(self.destroy())
             except Exception as cleanup_error:
-                err.add_note(f"could not delete sandbox {self.id}: {cleanup_error}")
+                _LOGGER.warning(
+                    "Could not delete sandbox %s after readiness failed: %s", self.id, cleanup_error
+                )
             raise
 
     async def _sleep_until(self, deadline: float, delay: float, what: str) -> None:

@@ -1,8 +1,9 @@
 """Client configuration and credential resolution.
 
-Resolution order matches zeishctl so one credential works for both:
-explicit argument → ``ZEISH_API_KEY`` env → ``~/.config/zeish.env`` (``ZEISH_API_KEY=`` or
-``API_KEY=`` line). The API URL comes from the argument, then ``ZEISH_API_URL``.
+Explicit API keys or bearer tokens take precedence. With neither argument,
+check ``ZEISH_API_KEY``, then ``~/.config/zeish.env`` (``ZEISH_API_KEY=`` or
+``API_KEY=``), then ``ZEISH_ACCESS_TOKEN``. The API URL comes from the argument,
+then ``ZEISH_API_URL``.
 """
 
 from __future__ import annotations
@@ -42,15 +43,20 @@ class ClientOptions:
         cls,
         *,
         api_key: str | None = None,
+        bearer_token: str | None = None,
         api_url: str | None = None,
         **overrides: object,
     ) -> ClientOptions:
-        key = api_key or os.environ.get("ZEISH_API_KEY") or _env_file_key()
-        bearer = overrides.pop("bearer_token", None) or os.environ.get("ZEISH_ACCESS_TOKEN")
-        if not key and not bearer:
+        if api_key and bearer_token:
+            raise ValueError("Pass either api_key= or bearer_token=, not both")
+        if not api_key and not bearer_token:
+            api_key = os.environ.get("ZEISH_API_KEY") or _env_file_key()
+            if not api_key:
+                bearer_token = os.environ.get("ZEISH_ACCESS_TOKEN")
+        if not api_key and not bearer_token:
             raise ValueError(
-                "No Zeish credentials: pass api_key=, set ZEISH_API_KEY, "
-                "or add ZEISH_API_KEY=... to ~/.config/zeish.env"
+                "No Zeish credentials: pass api_key= or bearer_token=, set "
+                "ZEISH_API_KEY, or add ZEISH_API_KEY=... to ~/.config/zeish.env"
             )
         ca = overrides.pop("sandbox_rpc_ca", None)
         ca_path = os.environ.get("ZEISH_SANDBOX_RPC_CA")
@@ -59,8 +65,8 @@ class ClientOptions:
         url = (api_url or os.environ.get("ZEISH_API_URL") or DEFAULT_API_URL).rstrip("/")
         return cls(
             api_url=url,
-            api_key=key,
-            bearer_token=bearer,  # type: ignore[arg-type]
+            api_key=api_key,
+            bearer_token=bearer_token,
             sandbox_rpc_ca=ca,  # type: ignore[arg-type]
             **overrides,  # type: ignore[arg-type]
         )

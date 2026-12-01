@@ -15,7 +15,7 @@ import tempfile
 import time
 import uuid
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +46,8 @@ class Faults:
 
 
 def _now(offset: float = 0) -> str:
-    return (datetime.now(UTC) + timedelta(seconds=offset)).isoformat().replace("+00:00", "Z")
+    now = datetime.now(timezone.utc)  # noqa: UP017 - The SDK supports Python 3.10.
+    return (now + timedelta(seconds=offset)).isoformat().replace("+00:00", "Z")
 
 
 class FakeControl:
@@ -259,7 +260,7 @@ class FakeExec:
         try:
             timeout = x.spec.timeout_ms / 1000 if x.spec.timeout_ms else None
             await asyncio.wait_for(x.proc.wait(), timeout)
-        except TimeoutError:
+        except asyncio.TimeoutError:  # noqa: UP041 - Python 3.10 has a distinct exception.
             timed_out = True
             x.proc.kill()
             await x.proc.wait()
@@ -359,7 +360,7 @@ class FakeExec:
                     x.changed.wait_for(lambda: x.state != epb.EXECUTION_STATE_RUNNING),
                     req.deadline_ms / 1000 if req.deadline_ms else None,
                 )
-        except TimeoutError:
+        except asyncio.TimeoutError:  # noqa: UP041 - Python 3.10 has a distinct exception.
             pass
         return epb.WaitResponse(execution=x.proto())
 
