@@ -53,7 +53,7 @@ EOF
 if [[ "${1:-}" == "--check" ]]; then
   status=0
   for d in "${GENERATED_DIRS[@]}"; do
-    diff -r "${STAGE}/out/$d" "${PKG_SRC}/$d" || status=1
+    diff -r -x '__pycache__' "${STAGE}/out/$d" "${PKG_SRC}/$d" || status=1
   done
   diff "${STAGE}/out/zeish/_proto_ref.py" "${PKG_SRC}/zeish/_proto_ref.py" || status=1
   [[ $status -eq 0 ]] && echo "python stubs up to date" || echo "python stubs are stale: run sdks/python/generate.sh" >&2

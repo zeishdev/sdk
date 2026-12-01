@@ -8,10 +8,10 @@ steps:
   - sandbox.refresh: {}
     expect: { status: running }
   - fault.expire_tokens: {}
-  - exec.run: { cmd: "echo still-works" }
+  - exec.run: { cmd: 'echo still-works' }
     expect: { stdout: "still-works\n" }
   - fault.inject: { rpc: create_sandbox, code: unavailable, times: 1 }
-  - sandbox.create: { template: "${TEMPLATE}" }
+  - sandbox.create: { template: '${TEMPLATE}' }
     expect: { error: unavailable }
   - fault.inject: { rpc: get_sandbox, code: unavailable, times: 9 }
   - sandbox.refresh: {}

@@ -15,13 +15,12 @@ import tempfile
 import time
 import uuid
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-
 from zeish.cloud.control.v1 import internet_policy_pb2 as ipb
 from zeish.cloud.control.v1 import templates_pb2 as tpb
 from zeish.sandbox.control.v1 import control_pb2 as cpb
@@ -47,7 +46,7 @@ class Faults:
 
 
 def _now(offset: float = 0) -> str:
-    return (datetime.now(timezone.utc) + timedelta(seconds=offset)).isoformat().replace("+00:00", "Z")
+    return (datetime.now(UTC) + timedelta(seconds=offset)).isoformat().replace("+00:00", "Z")
 
 
 class FakeControl:
@@ -112,8 +111,11 @@ class FakeControl:
         self._auth("create_snapshot", headers)
         self._get(req.id)
         snap = cpb.Snapshot(
-            id=f"snap-{uuid.uuid4().hex[:8]}", sandbox_id=req.id, display_name=req.display_name,
-            status="pending", created_at=_now(),
+            id=f"snap-{uuid.uuid4().hex[:8]}",
+            sandbox_id=req.id,
+            display_name=req.display_name,
+            status="pending",
+            created_at=_now(),
         )
         self._b.snapshots[req.id].append(snap)
         return cpb.CreateSnapshotResponse(snapshot=snap)
@@ -126,7 +128,9 @@ class FakeControl:
 
     async def delete_snapshot(self, req, *, headers=None, timeout_ms=None):
         self._auth("delete_snapshot", headers)
-        self._b.snapshots[req.id] = [s for s in self._b.snapshots[req.id] if s.id != req.snapshot_id]
+        self._b.snapshots[req.id] = [
+            s for s in self._b.snapshots[req.id] if s.id != req.snapshot_id
+        ]
         return cpb.DeleteSnapshotResponse()
 
 
@@ -146,7 +150,9 @@ class FakePolicies:
     def __init__(self, backend: FakeBackend) -> None:
         self._b = backend
 
-    async def update_sandbox_policy(self, req: ipb.InternetPolicyRequest, *, headers=None, timeout_ms=None):
+    async def update_sandbox_policy(
+        self, req: ipb.InternetPolicyRequest, *, headers=None, timeout_ms=None
+    ):
         self._b.faults.check("update_sandbox_policy")
         self._b.policy_rules[req.sandbox_id] = req.json
         return ipb.InternetPolicyResponse()
@@ -170,17 +176,29 @@ class _Execution:
 
     def proto(self) -> epb.Execution:
         return epb.Execution(
-            execution_id=self.id, state=self.state, exit_code=self.exit_code, term_signal=self.signal,
-            started_at_unix_ms=self.started_ms, ended_at_unix_ms=self.ended_ms, spec=self.spec,
-            stdout_tail=bytes(self.out[1][-4096:]), stderr_tail=bytes(self.out[2][-4096:]),
-            stdout_bytes=len(self.out[1]), stderr_bytes=len(self.out[2]),
+            execution_id=self.id,
+            state=self.state,
+            exit_code=self.exit_code,
+            term_signal=self.signal,
+            started_at_unix_ms=self.started_ms,
+            ended_at_unix_ms=self.ended_ms,
+            spec=self.spec,
+            stdout_tail=bytes(self.out[1][-4096:]),
+            stderr_tail=bytes(self.out[2][-4096:]),
+            stdout_bytes=len(self.out[1]),
+            stderr_bytes=len(self.out[2]),
         )
 
     def exited(self, truncated: bool = False) -> epb.ExecEvent:
-        return epb.ExecEvent(exited=epb.RunExited(
-            state=self.state, exit_code=self.exit_code, term_signal=self.signal,
-            ended_at_unix_ms=self.ended_ms, output_truncated=truncated,
-        ))
+        return epb.ExecEvent(
+            exited=epb.RunExited(
+                state=self.state,
+                exit_code=self.exit_code,
+                term_signal=self.signal,
+                ended_at_unix_ms=self.ended_ms,
+                output_truncated=truncated,
+            )
+        )
 
 
 class FakeExec:
@@ -199,14 +217,26 @@ class FakeExec:
         argv = ["/bin/sh", "-c", spec.shell] if spec.shell else list(spec.argv)
         cwd = self._b.workspace(self._sid)
         if spec.working_dir:
-            cwd = Path(spec.working_dir) if spec.working_dir.startswith("/") else cwd / spec.working_dir
+            cwd = (
+                Path(spec.working_dir)
+                if spec.working_dir.startswith("/")
+                else cwd / spec.working_dir
+            )
         try:
             x.proc = await asyncio.create_subprocess_exec(
-                *argv, cwd=cwd, env={**os.environ, **dict(spec.env)},
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                *argv,
+                cwd=cwd,
+                env={**os.environ, **dict(spec.env)},
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
         except OSError as err:
-            x.state, x.exit_code, x.ended_ms = epb.EXECUTION_STATE_FAILED_TO_START, 127, int(time.time() * 1000)
+            x.state, x.exit_code, x.ended_ms = (
+                epb.EXECUTION_STATE_FAILED_TO_START,
+                127,
+                int(time.time() * 1000),
+            )
             x.out[2] += str(err).encode()
             return x
         if spec.stdin:
@@ -229,7 +259,7 @@ class FakeExec:
         try:
             timeout = x.spec.timeout_ms / 1000 if x.spec.timeout_ms else None
             await asyncio.wait_for(x.proc.wait(), timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             timed_out = True
             x.proc.kill()
             await x.proc.wait()
@@ -249,11 +279,19 @@ class FakeExec:
         sent = {1: from_offset, 2: from_offset}
         total = 0
         truncated = False
-        yield resp_cls(event=epb.ExecEvent(started=epb.RunStarted(execution_id=x.id, started_at_unix_ms=x.started_ms)))
+        yield resp_cls(
+            event=epb.ExecEvent(
+                started=epb.RunStarted(execution_id=x.id, started_at_unix_ms=x.started_ms)
+            )
+        )
         while True:
             async with x.changed:
                 done = x.state != epb.EXECUTION_STATE_RUNNING
-                pending = [(w, bytes(x.out[w][sent[w]:]), sent[w]) for w in (1, 2) if len(x.out[w]) > sent[w]]
+                pending = [
+                    (w, bytes(x.out[w][sent[w] :]), sent[w])
+                    for w in (1, 2)
+                    if len(x.out[w]) > sent[w]
+                ]
                 if not pending and not done:
                     await x.changed.wait()
                     continue
@@ -266,13 +304,19 @@ class FakeExec:
                 if self._b.drop_stream_after is not None and total > self._b.drop_stream_after:
                     self._b.drop_stream_after = None
                     raise ConnectError(Code.UNAVAILABLE, "injected stream drop")
-                yield resp_cls(event=epb.ExecEvent(output=epb.OutputChunk(stream=which, data=data, offset=off)))
+                yield resp_cls(
+                    event=epb.ExecEvent(output=epb.OutputChunk(stream=which, data=data, offset=off))
+                )
             if done and all(len(x.out[w]) <= sent[w] for w in (1, 2)):
                 yield resp_cls(event=x.exited(truncated))
                 return
 
     async def run(self, req: epb.RunRequest, *, headers=None, timeout_ms=None):
         self._auth("run", headers)
+        if req.spec.stdin:
+            raise ConnectError(
+                Code.INVALID_ARGUMENT, "Run does not accept inline stdin; use SendInput"
+            )
         x = await self._spawn(req.spec, keep_stdin=False)
         async for msg in self._follow(x, 0, self._b.run_cap, epb.RunResponse):
             yield msg
@@ -290,6 +334,10 @@ class FakeExec:
 
     async def start(self, req, *, headers=None, timeout_ms=None):
         self._auth("start", headers)
+        if req.spec.stdin:
+            raise ConnectError(
+                Code.INVALID_ARGUMENT, "Start does not accept inline stdin; use SendInput"
+            )
         x = await self._spawn(req.spec, keep_stdin=True)
         return epb.StartResponse(execution=x.proto())
 
@@ -311,7 +359,7 @@ class FakeExec:
                     x.changed.wait_for(lambda: x.state != epb.EXECUTION_STATE_RUNNING),
                     req.deadline_ms / 1000 if req.deadline_ms else None,
                 )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
         return epb.WaitResponse(execution=x.proto())
 
@@ -353,8 +401,12 @@ class FakeData:
         st = p.lstat()
         kind = dpb.FILE_TYPE_DIRECTORY if p.is_dir() else dpb.FILE_TYPE_FILE
         return dpb.FileMetadata(
-            path=str(p.relative_to(self._root.resolve())), name=p.name, type=kind,
-            size_bytes=st.st_size, mode=st.st_mode & 0o777, modified_at_unix_ms=int(st.st_mtime * 1000),
+            path=str(p.relative_to(self._root.resolve())),
+            name=p.name,
+            type=kind,
+            size_bytes=st.st_size,
+            mode=st.st_mode & 0o777,
+            modified_at_unix_ms=int(st.st_mtime * 1000),
         )
 
     def _existing(self, rel: str) -> Path:
@@ -414,7 +466,9 @@ class _Plane:
 
 
 class FakeBackend:
-    def __init__(self, api_key: str = "test-key", *, ready_after: int = 1, token_ttl: float = 600) -> None:
+    def __init__(
+        self, api_key: str = "test-key", *, ready_after: int = 1, token_ttl: float = 600
+    ) -> None:
         self.api_key = api_key
         self.ready_after = ready_after
         self.token_ttl = token_ttl
@@ -436,8 +490,12 @@ class FakeBackend:
 
     def new_sandbox(self, name: str, template_id: str, labels: dict[str, str]) -> cpb.Sandbox:
         sb = cpb.Sandbox(
-            id=f"sbx-{uuid.uuid4().hex[:8]}", name=name, template_id=template_id, labels=labels,
-            status=cpb.SANDBOX_STATE_CREATING, created_at=_now(),
+            id=f"sbx-{uuid.uuid4().hex[:8]}",
+            name=name,
+            template_id=template_id,
+            labels=labels,
+            status=cpb.SANDBOX_STATE_CREATING,
+            created_at=_now(),
         )
         self.sandboxes[sb.id] = sb
         self.workspace(sb.id).mkdir(parents=True, exist_ok=True)

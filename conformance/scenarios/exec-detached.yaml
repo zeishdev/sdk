@@ -3,14 +3,14 @@ summary: start() returns a handle; the process runs detached, takes stdin increm
   and its full output is replayable with attach().
 needs: [sandbox]
 steps:
-  - exec.start: { cmd: "read a; read b; echo got:$a:$b", as: job }
+  - exec.start: { cmd: 'read a; read b; echo got:$a:$b', as: job }
   - exec.send_input: { job: job, data: "one\n" }
   - exec.send_input: { job: job, data: "two\n", close: true }
   - exec.wait: { job: job }
     expect: { state: exited, exit_code: 0, stdout: "got:one:two\n" }
   - exec.attach: { job: job }
     expect: { stdout: "got:one:two\n", exit_code: 0 }
-  - exec.start: { cmd: "sleep 30", as: sleeper }
+  - exec.start: { cmd: 'sleep 30', as: sleeper }
   - exec.signal: { job: sleeper, signal: kill }
   - exec.wait: { job: sleeper }
     expect: { state: signaled }

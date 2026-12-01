@@ -8,17 +8,21 @@ by streaming a tar archive through the exec plane. The guest needs ``tar`` and `
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import os
 import posixpath
+import shlex
 import shutil
 import tarfile
 import tempfile
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
-from zeish._errors import NotFoundError, ZeishError
+from zeish._errors import NotFoundError, UnavailableError, ZeishError
 from zeish._exec import ExecResult, Exited, Output, Started, _attach, command_spec, to_event
 from zeish.sandbox.data.v1 import data_pb2 as dpb
 from zeish.sandbox.exec.v1 import exec_pb2 as epb
@@ -32,11 +36,6 @@ _MISSING = 44  # exit code the download script uses for a missing path
 
 # $1 = target directory. Extracting as root keeps archive modes; owners are root (see _pack).
 _UNPACK = 'mkdir -p "$1" && exec tar -xf - -C "$1"'
-_PACK = (
-    'if [ -d "$1" ]; then cd "$1" && exec tar -cf - .; '
-    'elif [ -e "$1" ]; then cd "$(dirname "$1")" && exec tar -cf - "$(basename "$1")"; '
-    f'else echo "no such file or directory: $1" >&2; exit {_MISSING}; fi'
-)
 
 
 @dataclass(frozen=True)
@@ -49,11 +48,17 @@ class FileInfo:
     modified_at_ms: int
 
 
-_TYPES = {dpb.FILE_TYPE_FILE: "file", dpb.FILE_TYPE_DIRECTORY: "directory", dpb.FILE_TYPE_SYMLINK: "symlink"}
+_TYPES = {
+    dpb.FILE_TYPE_FILE: "file",
+    dpb.FILE_TYPE_DIRECTORY: "directory",
+    dpb.FILE_TYPE_SYMLINK: "symlink",
+}
 
 
 def _info(m: dpb.FileMetadata) -> FileInfo:
-    return FileInfo(m.path, m.name, _TYPES.get(m.type, "unknown"), m.size_bytes, m.mode, m.modified_at_unix_ms)
+    return FileInfo(
+        m.path, m.name, _TYPES.get(m.type, "unknown"), m.size_bytes, m.mode, m.modified_at_unix_ms
+    )
 
 
 class AsyncFiles:
@@ -96,12 +101,17 @@ class AsyncFiles:
 
     async def list(self, path: str = ".", *, recursive: bool = False) -> list[FileInfo]:
         resp = await self._access.unary(
-            "data", "list_directory", dpb.ListDirectoryRequest(path=path, recursive=recursive), idempotent=True
+            "data",
+            "list_directory",
+            dpb.ListDirectoryRequest(path=path, recursive=recursive),
+            idempotent=True,
         )
         return [_info(m) for m in resp.entries]
 
     async def stat(self, path: str) -> FileInfo:
-        resp = await self._access.unary("data", "stat_path", dpb.StatPathRequest(path=path), idempotent=True)
+        resp = await self._access.unary(
+            "data", "stat_path", dpb.StatPathRequest(path=path), idempotent=True
+        )
         return _info(resp.metadata)
 
     async def exists(self, path: str) -> bool:
@@ -113,91 +123,139 @@ class AsyncFiles:
 
     async def mkdir(self, path: str) -> FileInfo:
         resp = await self._access.unary(
-            "data", "make_directory", dpb.MakeDirectoryRequest(path=path, parents=True), idempotent=True
+            "data",
+            "make_directory",
+            dpb.MakeDirectoryRequest(path=path, parents=True),
+            idempotent=True,
         )
         return _info(resp.metadata)
 
     async def remove(self, path: str, *, recursive: bool = False) -> bool:
         resp = await self._access.unary(
-            "data", "remove_path", dpb.RemovePathRequest(path=path, recursive=recursive), idempotent=True
+            "data",
+            "remove_path",
+            dpb.RemovePathRequest(path=path, recursive=recursive),
+            idempotent=True,
         )
         return resp.removed
 
     # -- transfer (any absolute path, as root) ----------------------------------------
 
     async def upload(self, local: str | os.PathLike[str], remote: str) -> None:
-        """Copy a local file to ``remote`` (a file path) or a local dir's contents into ``remote``."""
+        """Copy a local file or directory to a remote path."""
         src = Path(local)
-        if not src.exists():
+        if not await asyncio.to_thread(src.exists):
             raise FileNotFoundError(src)
         with tempfile.SpooledTemporaryFile(max_size=_SPOOL) as archive:
-            if src.is_dir():
+            if await asyncio.to_thread(src.is_dir):
                 _pack(archive, src, arcname=".")
                 target = remote
             else:
                 _pack(archive, src, arcname=posixpath.basename(remote.rstrip("/")))
                 target = posixpath.dirname(remote.rstrip("/")) or "/"
-            size = archive.tell()
             archive.seek(0)
-            await self._pipe_in(["sh", "-c", _UNPACK, "sh", target], archive, size)
+            await self._pipe_in(["sh", "-c", _UNPACK, "sh", target], archive)
 
     async def download(self, remote: str, local: str | os.PathLike[str]) -> None:
-        """Copy a remote file to ``local`` (a file path), or a remote dir's contents into ``local``."""
+        """Copy a remote file or directory to a local path."""
         dest = Path(local)
         with tempfile.SpooledTemporaryFile(max_size=_SPOOL) as archive:
-            await self._pipe_out(["sh", "-c", _PACK, "sh", remote], archive, remote)
+            await self._pipe_out(archive, remote)
             archive.seek(0)
             with tarfile.open(fileobj=archive, mode="r|") as tar:
                 _unpack(tar, dest)
 
-    async def _pipe_in(self, argv: list[str], src: IO[bytes], size: int) -> None:
-        """Run ``argv`` with ``src`` on stdin; one RPC when it fits in a chunk."""
-        if size <= CHUNK:
-            result = await self._exec_run(argv, stdin=src.read())
-        else:
-            start = await self._access.unary(
-                "exec", "start", epb.StartRequest(spec=command_spec(argv)), idempotent=False
-            )
-            exec_id = start.execution.execution_id
-            while chunk := src.read(CHUNK):
-                await self._access.unary(
-                    "exec", "send_input", epb.SendInputRequest(execution_id=exec_id, data=chunk), idempotent=False
-                )
+    async def _pipe_in(self, argv: list[str], src: IO[bytes]) -> None:
+        """Run ``argv`` with stdin sent through the detached execution RPCs."""
+        start = await self._access.unary(
+            "exec", "start", epb.StartRequest(spec=command_spec(argv)), idempotent=False
+        )
+        exec_id = start.execution.execution_id
+        while chunk := src.read(CHUNK):
             await self._access.unary(
-                "exec", "send_input", epb.SendInputRequest(execution_id=exec_id, close_stdin=True), idempotent=False
+                "exec",
+                "send_input",
+                epb.SendInputRequest(execution_id=exec_id, data=chunk),
+                idempotent=False,
             )
-            result = await _collect(_attach(self._access, exec_id, {"stdout": 0, "stderr": 0}))
+        await self._access.unary(
+            "exec",
+            "send_input",
+            epb.SendInputRequest(execution_id=exec_id, close_stdin=True),
+            idempotent=False,
+        )
+        result = await _collect(_attach(self._access, exec_id, {"stdout": 0, "stderr": 0}))
         if not result.ok:
-            raise ZeishError(f"upload failed ({result.state} {result.exit_code}): {result.stderr.strip()}")
-
-    async def _pipe_out(self, argv: list[str], sink: IO[bytes], remote: str) -> None:
-        """Run ``argv`` and stream its stdout into ``sink``."""
-        result = await self._exec_run(argv, sink=sink)
-        if result.truncated:
-            # Run frames at most 8 MiB; a detached execution keeps all of it for Attach.
-            sink.seek(0)
-            sink.truncate()
-            start = await self._access.unary(
-                "exec", "start", epb.StartRequest(spec=command_spec(argv)), idempotent=False
+            raise ZeishError(
+                f"upload failed ({result.state} {result.exit_code}): {result.stderr.strip()}"
             )
-            seen = {"stdout": 0, "stderr": 0}
-            result = await _collect(_attach(self._access, start.execution.execution_id, seen), sink)  # type: ignore[arg-type]
+
+    async def _pipe_out(self, sink: IO[bytes], remote: str) -> None:
+        """Pack remotely, then read bounded base64 chunks below Run's output cap."""
+        parent = posixpath.dirname(remote.rstrip("/")) or "/"
+        archive_path = posixpath.join(parent, f".zeish-download-{uuid.uuid4().hex}.tar")
+        quoted_archive = shlex.quote(archive_path)
+        quoted_remote = shlex.quote(remote)
+        quoted_parent = shlex.quote(parent)
+        quoted_name = shlex.quote(posixpath.basename(remote.rstrip("/")))
+        pack_script = (
+            f"if [ -d {quoted_remote} ]; then tar -cf {quoted_archive} "
+            f"-C {quoted_remote} .; "
+            f"elif [ -e {quoted_remote} ]; then tar -cf {quoted_archive} "
+            f"-C {quoted_parent} {quoted_name}; "
+            f"else echo 'no such file or directory' >&2; exit {_MISSING}; fi"
+        )
+        result = await self._exec_run(["sh", "-c", pack_script])
         if result.state == "exited" and result.exit_code == _MISSING:
             raise FileNotFoundError(f"{remote} does not exist in the sandbox")
         if not result.ok:
-            raise ZeishError(f"download failed ({result.state} {result.exit_code}): {result.stderr.strip()}")
+            raise ZeishError(
+                f"download pack failed ({result.state} {result.exit_code}): {result.stderr.strip()}"
+            )
 
-    async def _exec_run(
-        self, argv: list[str], *, stdin: bytes | None = None, sink: IO[bytes] | None = None
-    ) -> ExecResult:
-        spec = command_spec(argv, stdin=stdin)
+        try:
+            size_result = await self._exec_run(["sh", "-c", f"wc -c < {quoted_archive}"])
+            if not size_result.ok or size_result.truncated:
+                raise UnavailableError("could not read the packed archive size")
+            size = int(size_result.stdout.strip())
+            for offset in range(0, size, CHUNK):
+                chunk_script = (
+                    f"dd if={quoted_archive} bs={CHUNK} skip={offset // CHUNK} count=1 "
+                    "2>/dev/null | base64 | tr -d '\\r\\n'"
+                )
+                chunk_result = await self._exec_run(["sh", "-c", chunk_script])
+                if not chunk_result.ok or chunk_result.truncated:
+                    raise UnavailableError(
+                        f"download chunk at offset {offset} failed or was truncated"
+                    )
+                try:
+                    data = base64.b64decode(chunk_result.stdout_bytes, validate=True)
+                except ValueError as err:
+                    raise UnavailableError(
+                        f"download chunk at offset {offset} was not valid base64"
+                    ) from err
+                expected = min(CHUNK, size - offset)
+                if len(data) != expected:
+                    raise UnavailableError(
+                        f"download chunk at offset {offset} contained {len(data)} bytes; "
+                        f"expected {expected}"
+                    )
+                sink.write(data)
+        finally:
+            try:
+                await self._exec_run(["rm", "-f", "--", archive_path])
+            except ZeishError:
+                pass
+
+    async def _exec_run(self, argv: list[str]) -> ExecResult:
+        spec = command_spec(argv)
         events = self._access.server_stream("exec", "run", epb.RunRequest(spec=spec))
 
         async def converted() -> AsyncIterator[Started | Output | Exited]:
             async for resp in events:
                 yield to_event(resp.event)
 
-        return await _collect(converted(), sink)
+        return await _collect(converted())
 
 
 async def _collect(
@@ -211,7 +269,9 @@ async def _collect(
             else:
                 (out if ev.stream == "stdout" else err).extend(ev.data)
         elif isinstance(ev, Exited):
-            return ExecResult(ev.exit_code, ev.state, bytes(out), bytes(err), ev.signal, truncated=ev.truncated)
+            return ExecResult(
+                ev.exit_code, ev.state, bytes(out), bytes(err), ev.signal, truncated=ev.truncated
+            )
     raise ZeishError("exec stream ended without an exit event", code="unavailable")
 
 

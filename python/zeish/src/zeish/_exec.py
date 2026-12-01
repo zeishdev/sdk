@@ -11,7 +11,7 @@ import shlex
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, Union
+from typing import TYPE_CHECKING, Literal
 
 from zeish._errors import UnavailableError, ZeishError
 from zeish.sandbox.exec.v1 import exec_pb2 as pb
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 ExecState = Literal["running", "exited", "signaled", "timed_out", "failed_to_start", "unknown"]
 StreamName = Literal["stdout", "stderr"]
-Command = Union[str, Sequence[str]]
+Command = str | Sequence[str]
 
 _STATES: dict[int, ExecState] = {
     pb.EXECUTION_STATE_RUNNING: "running",
@@ -30,7 +30,10 @@ _STATES: dict[int, ExecState] = {
     pb.EXECUTION_STATE_TIMED_OUT: "timed_out",
     pb.EXECUTION_STATE_FAILED_TO_START: "failed_to_start",
 }
-_STREAMS: dict[int, StreamName] = {pb.OUTPUT_STREAM_STDOUT: "stdout", pb.OUTPUT_STREAM_STDERR: "stderr"}
+_STREAMS: dict[int, StreamName] = {
+    pb.OUTPUT_STREAM_STDOUT: "stdout",
+    pb.OUTPUT_STREAM_STDERR: "stderr",
+}
 _SIGNALS = {
     "term": pb.SIGNAL_TERM,
     "kill": pb.SIGNAL_KILL,
@@ -60,7 +63,7 @@ class Exited:
     truncated: bool = False
 
 
-ExecEvent = Union[Started, Output, Exited]
+ExecEvent = Started | Output | Exited
 
 
 @dataclass
@@ -162,7 +165,9 @@ def to_event(ev: pb.ExecEvent) -> ExecEvent:
         return Output(_STREAMS.get(ev.output.stream, "stdout"), ev.output.data, ev.output.offset)
     if kind == "exited":
         x = ev.exited
-        return Exited(_STATES.get(x.state, "unknown"), x.exit_code, x.term_signal, x.output_truncated)
+        return Exited(
+            _STATES.get(x.state, "unknown"), x.exit_code, x.term_signal, x.output_truncated
+        )
     raise UnavailableError(f"unexpected exec event {kind!r}")
 
 
@@ -215,7 +220,7 @@ class AsyncExec:
         *,
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
-        timeout: float | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - timeout is part of the public command API.
         stdin: bytes | None = None,
         user: str | int | None = None,
         on_output: Callable[[Output], None] | None = None,
@@ -224,7 +229,14 @@ class AsyncExec:
         t0 = time.monotonic()
         buf: dict[StreamName, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
         exec_id = ""
-        async for ev in self.stream(cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin, user=user):
+        if stdin is None:
+            events = self.stream(cmd, cwd=cwd, env=env, timeout=timeout, user=user)
+        else:
+            execution = await self.start(
+                cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin, user=user
+            )
+            events = execution.attach()
+        async for ev in events:
             if isinstance(ev, Started):
                 exec_id = ev.execution_id
             elif isinstance(ev, Output):
@@ -244,54 +256,64 @@ class AsyncExec:
                 )
         raise UnavailableError("exec stream ended without an exit event")
 
-    async def stream(
+    async def stream(  # noqa: ASYNC109 - timeout is part of the public command API.
         self,
         cmd: Command,
         *,
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
-        timeout: float | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - timeout is part of the public command API.
         stdin: bytes | None = None,
         user: str | int | None = None,
     ) -> AsyncIterator[ExecEvent]:
         """Yield ``Started``, then ``Output`` chunks, then one ``Exited``."""
-        spec = self._spec(cmd, cwd, env, timeout, stdin, user)
-        seen: dict[StreamName, int] = {"stdout": 0, "stderr": 0}
-        exec_id: str | None = None
+        if stdin is not None:
+            execution = await self.start(
+                cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin, user=user
+            )
+            yield Started(execution.id)
+            async for ev in execution.attach():
+                yield ev
+            return
+        spec = self._spec(cmd, cwd, env, timeout, None, user)
         try:
             async for resp in self._access.server_stream("exec", "run", pb.RunRequest(spec=spec)):
                 ev = to_event(resp.event)
-                if isinstance(ev, Started):
-                    exec_id = ev.execution_id
-                elif isinstance(ev, Output):
-                    seen[ev.stream] = ev.offset + len(ev.data)
                 yield ev
                 if isinstance(ev, Exited):
                     return
-        except UnavailableError:
-            if exec_id is None:
-                raise
-        if exec_id is None:
-            raise UnavailableError("exec stream ended before the process started")
-        # The process outlives the dropped stream: resume from the bytes already seen.
-        async for ev in _attach(self._access, exec_id, seen):
-            yield ev
+        except UnavailableError as err:
+            raise UnavailableError(
+                "Run stream dropped; Run executions cannot be resumed. Use exec.start() "
+                "for attachable commands."
+            ) from err
+        raise UnavailableError(
+            "Run stream ended without an exit event; Run executions cannot be resumed. "
+            "Use exec.start() for attachable commands."
+        )
 
-    async def start(
+    async def start(  # noqa: ASYNC109 - timeout is part of the public command API.
         self,
         cmd: Command,
         *,
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
-        timeout: float | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - timeout is part of the public command API.
         stdin: bytes | None = None,
         user: str | int | None = None,
         label: str = "",
     ) -> AsyncExecution:
         """Start detached. The process keeps running (and its output retained) without us."""
-        spec = self._spec(cmd, cwd, env, timeout, stdin, user, label)
-        resp = await self._access.unary("exec", "start", pb.StartRequest(spec=spec), idempotent=False)
-        return AsyncExecution(self._access, resp.execution.execution_id)
+        spec = self._spec(cmd, cwd, env, timeout, None, user, label)
+        resp = await self._access.unary(
+            "exec", "start", pb.StartRequest(spec=spec), idempotent=False
+        )
+        execution = AsyncExecution(self._access, resp.execution.execution_id)
+        if stdin is not None:
+            for offset in range(0, len(stdin), 1 << 20):
+                await execution.send_input(stdin[offset : offset + (1 << 20)])
+            await execution.close_stdin()
+        return execution
 
     async def list(self, *, running_only: bool = False, label: str = "") -> list[ExecResult]:
         resp = await self._access.unary(
@@ -313,7 +335,7 @@ class AsyncExecution:
         )
         return result_from_execution(resp.execution)
 
-    async def wait(self, timeout: float | None = None) -> ExecResult:
+    async def wait(self, timeout: float | None = None) -> ExecResult:  # noqa: ASYNC109
         """Wait for exit; returns the still-running state if ``timeout`` elapses.
 
         Output in the result is the retained tail; use ``attach()`` for all of it.
@@ -374,6 +396,11 @@ async def _attach(
         if isinstance(ev, Output):
             have = seen[ev.stream]
             end = ev.offset + len(ev.data)
+            if ev.offset > have:
+                raise UnavailableError(
+                    "Attach output starts beyond the requested offset; the missing prefix "
+                    "has expired from the server's output journal"
+                )
             if end <= have:
                 continue
             if ev.offset < have:

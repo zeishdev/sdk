@@ -5,16 +5,18 @@ from __future__ import annotations
 import json
 
 import pytest
-
-import zeish
 from fake_backend import FakeBackend
 from zeish._exec import command_spec
+
+import zeish
 
 
 def _client(fake: FakeBackend) -> zeish.AsyncZeish:
     client = zeish.AsyncZeish("test-key", backend=fake)
     client.options = zeish.ClientOptions(
-        api_key="test-key", ready_timeout=10, retry=zeish.RetryPolicy(initial_backoff=0.01, max_backoff=0.02)
+        api_key="test-key",
+        ready_timeout=10,
+        retry=zeish.RetryPolicy(initial_backoff=0.01, max_backoff=0.02),
     )
     return client
 
@@ -25,18 +27,16 @@ async def fake():
     yield backend
 
 
-async def test_dropped_run_stream_resumes_through_attach(fake: FakeBackend) -> None:
+async def test_dropped_run_stream_fails_without_unsupported_attach(fake: FakeBackend) -> None:
     async with _client(fake) as z:
         sb = await z.sandboxes.create(template="t")
         fake.drop_stream_after = 1000
-        r = await sb.exec.run("i=0; while [ $i -lt 500 ]; do echo $i; i=$((i+1)); done")
-        assert r.ok
-        assert r.stdout.splitlines() == [str(i) for i in range(500)]
-        assert fake.faults.calls["exec.attach"] == 1
+        with pytest.raises(zeish.UnavailableError, match="Run stream dropped"):
+            await sb.exec.run("i=0; while [ $i -lt 500 ]; do echo $i; i=$((i+1)); done")
+        assert fake.faults.calls["exec.attach"] == 0
 
 
 async def test_large_download_falls_back_to_detached_exec(fake: FakeBackend, tmp_path) -> None:
-    fake.run_cap = 64 * 1024  # make the Run cap small so the fallback is cheap to hit
     async with _client(fake) as z:
         sb = await z.sandboxes.create(template="t")
         src = tmp_path / "blob"
@@ -44,7 +44,30 @@ async def test_large_download_falls_back_to_detached_exec(fake: FakeBackend, tmp
         await sb.files.upload(src, f"{fake.root}/blob")
         await sb.files.download(f"{fake.root}/blob", tmp_path / "back")
         assert (tmp_path / "back").read_bytes() == src.read_bytes()
-        assert fake.faults.calls["exec.start"] == 1  # the fallback, not the upload (< 1 MiB)
+        assert fake.faults.calls["exec.start"] >= 1
+
+
+async def test_exec_run_sends_stdin_through_send_input(fake: FakeBackend) -> None:
+    async with _client(fake) as z:
+        sb = await z.sandboxes.create(template="t")
+        result = await sb.exec.run("cat", stdin=b"small input")
+        assert result.stdout == "small input"
+        assert fake.faults.calls["exec.send_input"] >= 2
+
+
+async def test_truncated_download_fails_without_extracting_partial_data(
+    fake: FakeBackend, tmp_path
+) -> None:
+    fake.run_cap = 64 * 1024
+    async with _client(fake) as z:
+        sb = await z.sandboxes.create(template="t")
+        src = tmp_path / "blob"
+        src.write_bytes(b"x" * 300_000)
+        await sb.files.upload(src, f"{fake.root}/blob")
+        target = tmp_path / "partial"
+        with pytest.raises(zeish.UnavailableError, match="failed or was truncated"):
+            await sb.files.download(f"{fake.root}/blob", target)
+        assert not target.exists()
 
 
 async def test_create_is_not_retried_without_idempotency(fake: FakeBackend) -> None:
@@ -61,8 +84,14 @@ async def test_ephemeral_sandboxes_are_destroyed_on_close(fake: FakeBackend) -> 
     keep = await z.sandboxes.create(template="t")
     assert eph.info.labels == {"zeish.dev/ephemeral": "true", "zeish.dev/ttl-seconds": "600"}
     await z.aclose()
-    assert fake.sandboxes[eph.id].status == zeish.sandbox.control.v1.control_pb2.SANDBOX_STATE_DESTROYED
-    assert fake.sandboxes[keep.id].status != zeish.sandbox.control.v1.control_pb2.SANDBOX_STATE_DESTROYED
+    assert (
+        fake.sandboxes[eph.id].status
+        == zeish.sandbox.control.v1.control_pb2.SANDBOX_STATE_DESTROYED
+    )
+    assert (
+        fake.sandboxes[keep.id].status
+        != zeish.sandbox.control.v1.control_pb2.SANDBOX_STATE_DESTROYED
+    )
 
 
 async def test_create_many_is_all_or_nothing(fake: FakeBackend) -> None:
@@ -78,8 +107,17 @@ async def test_create_many_is_all_or_nothing(fake: FakeBackend) -> None:
 
 async def test_internet_policy_is_sent_as_policy_json(fake: FakeBackend) -> None:
     async with _client(fake) as z:
-        sb = await z.sandboxes.create(template="t", internet=zeish.InternetPolicy.allow_only(["pypi.org"]))
-        assert json.loads(fake.policy_rules[sb.id]) == {"mode": "allow-list", "destinations": ["pypi.org"]}
+        with pytest.raises(zeish.NotSupportedError, match="before its requested egress policy"):
+            await z.sandboxes.create(
+                template="t", internet=zeish.InternetPolicy.allow_only(["pypi.org"])
+            )
+        assert fake.faults.calls["create_sandbox"] == 0
+        sb = await z.sandboxes.create(template="t")
+        await sb.set_internet_policy(zeish.InternetPolicy.allow_only(["pypi.org"]))
+        assert json.loads(fake.policy_rules[sb.id]) == {
+            "mode": "allow-list",
+            "destinations": ["pypi.org"],
+        }
         await sb.set_internet_policy(None)
         assert fake.policy_rules[sb.id] == "null"
 
@@ -98,7 +136,9 @@ def test_command_spec_user_wrapping() -> None:
     assert command_spec(["ls", "-la"], user="agent").shell == "su -s /bin/sh agent -c 'ls -la'"
     assert command_spec("id -u", user=1000).shell.startswith("setpriv --reuid=1000 --regid=1000")
     spec = command_spec(["echo", "hi"], cwd="/app", env={"A": "1"}, timeout=1.5)
-    assert list(spec.argv) == ["echo", "hi"] and spec.timeout_ms == 1500 and spec.working_dir == "/app"
+    assert (
+        list(spec.argv) == ["echo", "hi"] and spec.timeout_ms == 1500 and spec.working_dir == "/app"
+    )
 
 
 def test_sync_facade_drives_the_same_core(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -110,7 +150,10 @@ def test_sync_facade_drives_the_same_core(monkeypatch: pytest.MonkeyPatch) -> No
             events = list(sb.exec.stream("printf a; printf b >&2"))
             assert isinstance(events[0], zeish.Started) and isinstance(events[-1], zeish.Exited)
             sb_id = sb.id
-        assert fake.sandboxes[sb_id].status == zeish.sandbox.control.v1.control_pb2.SANDBOX_STATE_DESTROYED
+        assert (
+            fake.sandboxes[sb_id].status
+            == zeish.sandbox.control.v1.control_pb2.SANDBOX_STATE_DESTROYED
+        )
 
 
 def test_missing_credentials_is_a_clear_error(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

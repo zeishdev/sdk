@@ -17,9 +17,9 @@ from typing import Any
 
 import pytest
 import yaml
+from fake_backend import FakeBackend
 
 import zeish
-from fake_backend import FakeBackend
 
 SCENARIOS = Path(__file__).resolve().parents[2].parent / "conformance" / "scenarios"
 TARGET = os.environ.get("ZEISH_CONFORMANCE_TARGET", "fake")
@@ -39,13 +39,17 @@ def _scenarios() -> list[Any]:
         spec = yaml.safe_load(path.read_text())
         marks = []
         if spec.get("target", TARGET) != TARGET:
-            marks.append(pytest.mark.skip(reason=f"{spec['id']} runs on target {spec['target']} only"))
+            marks.append(
+                pytest.mark.skip(reason=f"{spec['id']} runs on target {spec['target']} only")
+            )
         out.append(pytest.param(spec, id=spec["id"], marks=marks))
     return out
 
 
 class Runner:
-    def __init__(self, client: zeish.AsyncZeish, fake: FakeBackend | None, template: str, tmp: Path) -> None:
+    def __init__(
+        self, client: zeish.AsyncZeish, fake: FakeBackend | None, template: str, tmp: Path
+    ) -> None:
         self.client = client
         self.fake = fake
         self.vars = {"TEMPLATE": template}
@@ -85,7 +89,9 @@ class Runner:
             elif op == "fault.expire_tokens":
                 self.fake.expire_tokens()
             elif op == "fault.drop_stream_after_bytes":
-                self.fake.drop_stream_after = int(args) if not isinstance(args, dict) else args["bytes"]
+                self.fake.drop_stream_after = (
+                    int(args) if not isinstance(args, dict) else args["bytes"]
+                )
             return None
         handler = getattr(self, "op_" + op.replace(".", "_"))
         return await handler(args)
@@ -195,18 +201,29 @@ def _events_summary(events: list[Any]) -> dict[str, Any]:
     assert len(exits) == 1, f"expected exactly one Exited, got {len(exits)}"
     kinds = {zeish.Started: "started", zeish.Output: "output", zeish.Exited: "exited"}
     return {
-        "stdout": out, "stderr": err, "exit_code": exits[0].exit_code, "state": exits[0].state,
-        "first": kinds[type(events[0])], "last": kinds[type(events[-1])],
+        "stdout": out,
+        "stderr": err,
+        "exit_code": exits[0].exit_code,
+        "state": exits[0].state,
+        "first": kinds[type(events[0])],
+        "last": kinds[type(events[-1])],
     }
 
 
 def check(result: Any, expect: dict[str, Any]) -> None:
-    if isinstance(result, list) and result and isinstance(result[0], (zeish.Started, zeish.Output, zeish.Exited)):
+    if (
+        isinstance(result, list)
+        and result
+        and isinstance(result[0], (zeish.Started, zeish.Output, zeish.Exited))
+    ):
         view: dict[str, Any] = _events_summary(result)
     elif isinstance(result, zeish.ExecResult):
         view = {
-            "stdout": result.stdout_bytes, "stderr": result.stderr_bytes, "exit_code": result.exit_code,
-            "state": result.state, "not_ok": not result.ok,
+            "stdout": result.stdout_bytes,
+            "stderr": result.stderr_bytes,
+            "exit_code": result.exit_code,
+            "state": result.state,
+            "not_ok": not result.ok,
         }
     else:
         view = {}
@@ -227,7 +244,9 @@ def check(result: Any, expect: dict[str, Any]) -> None:
             data = result.read_bytes() if isinstance(result, Path) else result
             assert data == want.encode()
         elif key == "tree":
-            got = {str(p.relative_to(result)): p.read_text() for p in result.rglob("*") if p.is_file()}
+            got = {
+                str(p.relative_to(result)): p.read_text() for p in result.rglob("*") if p.is_file()
+            }
             assert got == want
         elif key == "value":
             assert result == want
@@ -244,7 +263,9 @@ async def test_conformance(scenario: dict[str, Any]) -> None:
         fake = FakeBackend()
         client = zeish.AsyncZeish("test-key", backend=fake, ready_timeout=10)
         client.options = zeish.ClientOptions(
-            api_key="test-key", ready_timeout=10, retry=zeish.RetryPolicy(initial_backoff=0.01, max_backoff=0.05)
+            api_key="test-key",
+            ready_timeout=10,
+            retry=zeish.RetryPolicy(initial_backoff=0.01, max_backoff=0.05),
         )
         template = "tmpl-fake"
     else:
@@ -256,7 +277,7 @@ async def test_conformance(scenario: dict[str, Any]) -> None:
             await runner.setup(scenario.get("needs", []))
             for i, step in enumerate(scenario["steps"]):
                 expect = step.get("expect") or {}
-                (op, args), = ((k, v) for k, v in step.items() if k != "expect")
+                ((op, args),) = ((k, v) for k, v in step.items() if k != "expect")
                 where = f"{scenario['id']} step {i + 1} ({op})"
                 if "error" in expect:
                     with pytest.raises(ERRORS[expect["error"]]):

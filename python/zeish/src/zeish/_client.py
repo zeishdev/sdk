@@ -35,13 +35,19 @@ class AsyncTemplates:
 
     async def get(self, template_id: str) -> TemplateInfo:
         resp = await self._client._control(
-            "get_template", tpb.GetTemplateRequest(id=template_id), idempotent=True, service="templates"
+            "get_template",
+            tpb.GetTemplateRequest(id=template_id),
+            idempotent=True,
+            service="templates",
         )
         return TemplateInfo.from_proto(resp.template)
 
     async def list(self, scope: str = "") -> list[TemplateInfo]:
         resp = await self._client._control(
-            "list_templates", tpb.ListTemplatesRequest(scope=scope), idempotent=True, service="templates"
+            "list_templates",
+            tpb.ListTemplatesRequest(scope=scope),
+            idempotent=True,
+            service="templates",
         )
         return [TemplateInfo.from_proto(t) for t in resp.templates]
 
@@ -106,11 +112,14 @@ class AsyncZeish:
         request: Any,
         *,
         idempotent: bool,
-        timeout: float | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - RPC timeout is part of the API.
         service: str = "control",
+        extra_headers: dict[str, str] | None = None,
     ) -> Any:
         fn = getattr(getattr(self._backend, service), method)
         headers = self.options.auth_headers()
+        if extra_headers:
+            headers.update(extra_headers)
         timeout_ms = int((timeout or self.options.request_timeout) * 1000)
         return await call(
             lambda: fn(request, headers=headers, timeout_ms=timeout_ms),

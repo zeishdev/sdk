@@ -19,7 +19,9 @@ from zeish._client import AsyncZeish
 class _Loop:
     def __init__(self) -> None:
         self.loop = asyncio.new_event_loop()
-        self._thread = threading.Thread(target=self.loop.run_forever, name="zeish-sync", daemon=True)
+        self._thread = threading.Thread(
+            target=self.loop.run_forever, name="zeish-sync", daemon=True
+        )
         self._thread.start()
 
     def run(self, coro: Any) -> Any:
@@ -63,6 +65,7 @@ class _Proxy:
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._target, name)
         if callable(attr) and not isinstance(attr, type):
+
             def call(*args: Any, **kwargs: Any) -> Any:
                 return self._wrap(attr(*args, **kwargs))
 
