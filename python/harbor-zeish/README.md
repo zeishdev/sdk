@@ -4,27 +4,26 @@ Harbor's `BaseEnvironment` provider backed by the `zeish` Python SDK.
 
 ## Local setup
 
-Set `ZEISH_API_KEY`, `ZEISH_API_URL` (optional; defaults to `https://api.zei.sh`),
-and `ZEISH_TEMPLATE` to an existing template ID in a local or development Zeish
-environment. `docker_image` currently requires P1-3's image-to-template API;
-until then, choose a template explicitly.
+For a local or development run, set `ZEISH_API_URL` to the Cloud API origin and
+`ZEISH_API_KEY` to a key for that environment. Set `ZEISH_TEMPLATE` to an existing
+template ID. Until P1-3's image-to-template API is available, use that template
+to supply the guest image for the task.
 
 ```toml
 # task.toml
 [environment]
 network_mode = "public"
-
-[environment.kwargs]
-template = "tmpl_dev_ubuntu"
-region = "local"
-ttl = 3600
 ```
 
-Run with Harbor's provider loader:
+Include an `environment/` directory and run with Harbor's provider loader:
 
 ```bash
 harbor run --path ./task -e harbor_zeish:ZeishEnvironment
 ```
+
+Harbor's `--environment-kwarg` flag also accepts `template`, `region`, and `ttl`.
+Leave `region` unset to use the Cloud API's default. `ZEISH_API_URL` defaults to
+`https://api.zei.sh` when omitted.
 
 The adapter requests an ephemeral sandbox, maps Harbor's lifecycle, exec, and
 file methods onto `zeish`, and deletes the sandbox during `stop()`.
