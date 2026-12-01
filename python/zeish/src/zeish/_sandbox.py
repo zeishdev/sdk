@@ -265,28 +265,54 @@ class AsyncSandbox:
         return self.info
 
     async def wait_ready(self, timeout: float | None = None) -> AsyncSandbox:  # noqa: ASYNC109
-        """Wait until the sandbox is running and its guest agent answers an exec."""
-        deadline = time.monotonic() + (timeout or self._client.options.ready_timeout)
+        """Wait until the sandbox is running and its guest agent runs a successful exec."""
+        budget = asyncio.timeout(self._client.options.ready_timeout if timeout is None else timeout)
+        pending = f"sandbox {self.id} control plane"
         delay = 0.1
-        while (status := self.info.status) != "running":
-            if status in _TERMINAL:
-                raise InvalidRequestError(
-                    f"sandbox {self.id} is {status}: {self.info.last_error or 'no error reported'}",
-                    code="failed_precondition",
-                )
-            await self._sleep_until(deadline, delay, f"sandbox {self.id} stuck in {status}")
-            delay = min(delay * 2, 2.0)
-            await self.refresh()
-        delay = 0.1
-        while True:
+        try:
+            async with budget:
+                while (status := self.info.status) != "running":
+                    if status in _TERMINAL:
+                        raise InvalidRequestError(
+                            f"sandbox {self.id} is {status}: "
+                            f"{self.info.last_error or 'no error reported'}",
+                            code="failed_precondition",
+                        )
+                    pending = f"sandbox {self.id} stuck in {status}"
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 2.0)
+                    await self.refresh()
+
+                pending = f"sandbox {self.id} data plane"
+                delay = 0.1
+                while True:
+                    try:
+                        await self._access.grant(force=True)
+                        probe = await self.exec.run(["true"])
+                        if probe.ok:
+                            return self
+                        detail = f"probe {probe.state} (exit {probe.exit_code})"
+                    except (UnavailableError, InvalidRequestError, NotFoundError) as err:
+                        # "no live runtime" and proxyd 404/503 until routes converge.
+                        detail = str(err)
+                    pending = f"sandbox {self.id} data plane: {detail}"
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 2.0)
+        except TimeoutError as err:
+            if not budget.expired():
+                raise
+            raise ReadyTimeoutError(f"timed out waiting: {pending}") from err
+
+    async def _ready_or_destroy(self) -> AsyncSandbox:
+        """Wait on a newly created sandbox and clean it up on failure."""
+        try:
+            return await self.wait_ready()
+        except BaseException as err:
             try:
-                await self._access.grant(force=True)
-                await self.exec.run(["true"])
-                return self
-            except (UnavailableError, InvalidRequestError, NotFoundError) as err:
-                # "no live runtime" and proxyd 404/503 until routes converge.
-                await self._sleep_until(deadline, delay, f"sandbox {self.id} data plane: {err}")
-                delay = min(delay * 2, 2.0)
+                await asyncio.shield(self.destroy())
+            except Exception as cleanup_error:
+                err.add_note(f"could not delete sandbox {self.id}: {cleanup_error}")
+            raise
 
     async def _sleep_until(self, deadline: float, delay: float, what: str) -> None:
         if time.monotonic() + delay > deadline:
@@ -374,7 +400,7 @@ class AsyncSandbox:
             extra_headers=headers,
         )
         sb = self._client._track(AsyncSandbox(self._client, resp.sandbox))
-        return await sb.wait_ready() if wait else sb
+        return await sb._ready_or_destroy() if wait else sb
 
     fork = clone
 
@@ -428,7 +454,7 @@ class AsyncSandboxes:
                 "create-time internet policy is unavailable; refusing to start a sandbox "
                 "before its requested egress policy can be enforced"
             )
-        # HOOK(P1-5): send as CreateSandboxRequest.idempotency_key and retry with it.
+        # P1-5 sends the key in the Idempotency-Key header.
         key = idempotency_key or str(uuid.uuid4())
         req = self._create_request(
             source=source,
@@ -449,11 +475,7 @@ class AsyncSandboxes:
             extra_headers=_idempotency_headers(key),
         )
         sb = self._client._track(AsyncSandbox(self._client, resp.sandbox), ephemeral=ephemeral)
-        try:
-            return await sb.wait_ready() if wait else sb
-        except BaseException:
-            await asyncio.shield(sb.destroy())
-            raise
+        return await sb._ready_or_destroy() if wait else sb
 
     async def create_many(self, count: int, **kwargs: Any) -> list[AsyncSandbox]:
         """Create ``count`` identical sandboxes (a GRPO group); all or nothing.
@@ -470,23 +492,36 @@ class AsyncSandboxes:
         ):
             return await self._create_group(count=count, name=name, **kwargs)
         group_key = kwargs.pop("idempotency_key", None)
-        results = await asyncio.gather(
-            *(
-                self.create(
-                    name=f"{name}-{i}",
-                    idempotency_key=f"{group_key}:{i}" if group_key else None,
-                    **kwargs,
-                )
-                for i in range(count)
-            ),
-            return_exceptions=True,
-        )
-        made = [r for r in results if isinstance(r, AsyncSandbox)]
+        made: list[AsyncSandbox] = []
+
+        async def create_member(index: int) -> AsyncSandbox:
+            sb = await self.create(
+                name=f"{name}-{index}",
+                idempotency_key=f"{group_key}:{index}" if group_key else None,
+                **kwargs,
+            )
+            made.append(sb)
+            return sb
+
+        tasks = [asyncio.create_task(create_member(index)) for index in range(count)]
+
+        async def cleanup() -> None:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*(sb.destroy() for sb in made), return_exceptions=True)
+
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        except asyncio.CancelledError:
+            await asyncio.shield(cleanup())
+            raise
         failed = [r for r in results if isinstance(r, BaseException)]
         if failed:
-            await asyncio.gather(*(sb.destroy() for sb in made), return_exceptions=True)
+            await asyncio.shield(cleanup())
             raise failed[0]
-        return made
+        return [r for r in results if isinstance(r, AsyncSandbox)]
 
     async def _create_group(self, *, count: int, name: str, **kwargs: Any) -> list[AsyncSandbox]:
         source = _resolve_source(kwargs.pop("template", None), kwargs.pop("source", None))

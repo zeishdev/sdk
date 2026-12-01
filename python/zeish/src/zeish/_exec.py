@@ -229,13 +229,7 @@ class AsyncExec:
         t0 = time.monotonic()
         buf: dict[StreamName, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
         exec_id = ""
-        if stdin is None:
-            events = self.stream(cmd, cwd=cwd, env=env, timeout=timeout, user=user)
-        else:
-            execution = await self.start(
-                cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin, user=user
-            )
-            events = execution.attach()
+        events = self.stream(cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin, user=user)
         async for ev in events:
             if isinstance(ev, Started):
                 exec_id = ev.execution_id

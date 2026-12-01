@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from fake_backend import FakeBackend
@@ -36,7 +38,7 @@ async def test_dropped_run_stream_fails_without_unsupported_attach(fake: FakeBac
         assert fake.faults.calls["exec.attach"] == 0
 
 
-async def test_large_download_falls_back_to_detached_exec(fake: FakeBackend, tmp_path) -> None:
+async def test_large_file_round_trips_through_exec(fake: FakeBackend, tmp_path) -> None:
     async with _client(fake) as z:
         sb = await z.sandboxes.create(template="t")
         src = tmp_path / "blob"
@@ -47,11 +49,47 @@ async def test_large_download_falls_back_to_detached_exec(fake: FakeBackend, tmp
         assert fake.faults.calls["exec.start"] >= 1
 
 
+async def test_download_stages_outside_read_only_source_directory(
+    fake: FakeBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_dir = fake.root / "read-only"
+    source_dir.mkdir()
+    source = source_dir / "payload"
+    source.write_bytes(b"read me")
+    source_dir.chmod(0o555)
+    stages: list[Path] = []
+    try:
+        async with _client(fake) as z:
+            sb = await z.sandboxes.create(template="t")
+            exec_run = sb.files._exec_run
+
+            async def record_stage(argv):
+                result = await exec_run(argv)
+                if argv[0] == "mktemp" and result.ok:
+                    stage = Path(result.stdout.strip())
+                    assert stage.parent == Path("/tmp")
+                    assert await asyncio.to_thread(stage.is_dir)
+                    stages.append(stage)
+                return result
+
+            monkeypatch.setattr(sb.files, "_exec_run", record_stage)
+            target = tmp_path / "payload"
+            await sb.files.download(str(source), target)
+            assert target.read_bytes() == b"read me"
+            with pytest.raises(FileNotFoundError):
+                await sb.files.download(str(source_dir / "missing"), target)
+            assert len(stages) == 2
+            assert all(not stage.exists() for stage in stages)
+    finally:
+        source_dir.chmod(0o755)
+
+
 async def test_exec_run_sends_stdin_through_send_input(fake: FakeBackend) -> None:
     async with _client(fake) as z:
         sb = await z.sandboxes.create(template="t")
         result = await sb.exec.run("cat", stdin=b"small input")
         assert result.stdout == "small input"
+        assert result.execution_id in fake.executions
         assert fake.faults.calls["exec.send_input"] >= 2
 
 
@@ -105,6 +143,38 @@ async def test_create_many_is_all_or_nothing(fake: FakeBackend) -> None:
         assert len(live) == 4  # the two that succeeded in the failed group were destroyed
 
 
+async def test_create_many_cancellation_drains_and_destroys_completed_members(
+    fake: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_ready = asyncio.Event()
+    second_started = asyncio.Event()
+    second_drained = asyncio.Event()
+    async with _client(fake) as z:
+        create = z.sandboxes.create
+
+        async def create_member(*, name, **kwargs):
+            if name == "group-0":
+                sb = await create(name=name, **kwargs)
+                first_ready.set()
+                return sb
+            second_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                second_drained.set()
+
+        monkeypatch.setattr(z.sandboxes, "create", create_member)
+        task = asyncio.create_task(z.sandboxes.create_many(2, name="group", template="t"))
+        await asyncio.wait_for(asyncio.gather(first_ready.wait(), second_started.wait()), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert second_drained.is_set()
+        assert fake.faults.calls["delete_sandbox"] == 1
+        assert await z.sandboxes.list() == []
+
+
 async def test_internet_policy_is_sent_as_policy_json(fake: FakeBackend) -> None:
     async with _client(fake) as z:
         with pytest.raises(zeish.NotSupportedError, match="before its requested egress policy"):
@@ -129,6 +199,80 @@ async def test_ready_wait_fails_fast_on_terminal_state(fake: FakeBackend) -> Non
         fake.sandboxes[sb.id].status = zeish.sandbox.control.v1.control_pb2.SANDBOX_STATE_FAILED
         with pytest.raises(zeish.InvalidRequestError, match="failed"):
             await sb.wait_ready()
+
+
+@pytest.mark.parametrize("target", ["refresh", "grant", "exec"])
+async def test_ready_wait_bounds_awaited_operations(
+    fake: FakeBackend, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    entered = asyncio.Event()
+
+    async def hang(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    async with _client(fake) as z:
+        sb = await z.sandboxes.create(template="t", wait=False)
+        if target != "refresh":
+            await sb.refresh()
+        if target == "refresh":
+            monkeypatch.setattr(sb, "refresh", hang)
+        elif target == "grant":
+            monkeypatch.setattr(sb._access, "grant", hang)
+        else:
+            monkeypatch.setattr(sb.exec, "run", hang)
+
+        with pytest.raises(zeish.ReadyTimeoutError):
+            await asyncio.wait_for(sb.wait_ready(timeout=0.3), timeout=2)
+        assert entered.is_set()
+
+
+@pytest.mark.parametrize("probe", [zeish.ExecResult(1, "exited"), zeish.ExecResult(0, "timed_out")])
+async def test_ready_wait_requires_successful_guest_probe(
+    fake: FakeBackend, monkeypatch: pytest.MonkeyPatch, probe: zeish.ExecResult
+) -> None:
+    async def run(*args, **kwargs):
+        return probe
+
+    async with _client(fake) as z:
+        sb = await z.sandboxes.create(template="t", wait=False)
+        await sb.refresh()
+        monkeypatch.setattr(sb.exec, "run", run)
+        with pytest.raises(zeish.ReadyTimeoutError, match=f"probe {probe.state}"):
+            await sb.wait_ready(timeout=0.05)
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["failure", "cancellation"])
+async def test_clone_destroys_new_sandbox_when_readiness_is_interrupted(
+    fake: FakeBackend, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    cloning = asyncio.Event()
+    async with _client(fake) as z:
+        parent = await z.sandboxes.create(template="t")
+
+        async def wait_ready(clone):
+            assert clone.id != parent.id
+            cloning.set()
+            if cancel:
+                await asyncio.Event().wait()
+            raise zeish.ReadyTimeoutError("clone probe failed")
+
+        monkeypatch.setattr(type(parent), "wait_ready", wait_ready)
+        if cancel:
+            task = asyncio.create_task(parent.clone())
+            await asyncio.wait_for(cloning.wait(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(zeish.ReadyTimeoutError, match="clone probe failed"):
+                await parent.clone()
+
+        assert fake.faults.calls["delete_sandbox"] == 1
+        assert (await z.sandboxes.get(parent.id)).info.status == "running"
+        (clone_id,) = set(fake.sandboxes) - {parent.id}
+        with pytest.raises(zeish.NotFoundError):
+            await z.sandboxes.get(clone_id)
 
 
 def test_command_spec_user_wrapping() -> None:

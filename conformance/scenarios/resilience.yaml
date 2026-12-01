@@ -1,6 +1,7 @@
 id: resilience
 summary: transient control-plane errors are retried on idempotent calls, a rejected
-  data-plane token is refreshed once, and non-idempotent creates are not retried.
+  data-plane token is refreshed once, an interrupted Run fails, and non-idempotent
+  creates are not retried.
 needs: [sandbox]
 target: fake
 steps:
@@ -10,6 +11,9 @@ steps:
   - fault.expire_tokens: {}
   - exec.run: { cmd: 'echo still-works' }
     expect: { stdout: "still-works\n" }
+  - fault.drop_stream_after_bytes: 4096
+  - exec.stream: { cmd: 'i=0; while [ $i -lt 2000 ]; do echo row-$i; i=$((i+1)); done' }
+    expect: { error: unavailable }
   - fault.inject: { rpc: create_sandbox, code: unavailable, times: 1 }
   - sandbox.create: { template: '${TEMPLATE}' }
     expect: { error: unavailable }

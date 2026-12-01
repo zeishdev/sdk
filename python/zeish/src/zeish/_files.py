@@ -1,9 +1,10 @@
 """Files: the workspace API (``data.v1``, jailed to /workspace) and absolute-path transfer.
 
 ``upload``/``download`` move a file or a directory to or from any absolute path, as root,
-by streaming a tar archive through the exec plane. The guest needs ``tar`` and ``sh``
-(every Linux image Harbor/TB2 uses has both). Nothing is held in memory beyond one
-1 MiB chunk; archives spool to disk past 8 MiB.
+by transferring a tar archive through the exec plane. Downloads use a private
+directory under ``/tmp`` and standard Linux tools (``mktemp``, ``tar``, ``dd``,
+``base64``, and a shell). Archive data is transferred in bounded chunks and
+spools to disk past 8 MiB.
 """
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ import shlex
 import shutil
 import tarfile
 import tempfile
-import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -193,27 +193,41 @@ class AsyncFiles:
     async def _pipe_out(self, sink: IO[bytes], remote: str) -> None:
         """Pack remotely, then read bounded base64 chunks below Run's output cap."""
         parent = posixpath.dirname(remote.rstrip("/")) or "/"
-        archive_path = posixpath.join(parent, f".zeish-download-{uuid.uuid4().hex}.tar")
+        stage_result = await self._exec_run(["mktemp", "-d", "/tmp/zeish-download.XXXXXXXXXX"])
+        stage = stage_result.stdout.strip()
+        stage_name = posixpath.basename(stage)
+        if (
+            not stage_result.ok
+            or stage_result.truncated
+            or posixpath.dirname(stage) != "/tmp"
+            or not stage_name.startswith("zeish-download.")
+        ):
+            raise UnavailableError("could not create a temporary directory for download")
+
+        archive_path = posixpath.join(stage, "archive.tar")
         quoted_archive = shlex.quote(archive_path)
         quoted_remote = shlex.quote(remote)
         quoted_parent = shlex.quote(parent)
         quoted_name = shlex.quote(posixpath.basename(remote.rstrip("/")))
+        # Downloads of /tmp or / can contain the temporary directory itself.
+        exclude_stage = shlex.quote(f"--exclude={stage_name}")
         pack_script = (
-            f"if [ -d {quoted_remote} ]; then tar -cf {quoted_archive} "
+            f"if [ -d {quoted_remote} ]; then tar {exclude_stage} -cf {quoted_archive} "
             f"-C {quoted_remote} .; "
             f"elif [ -e {quoted_remote} ]; then tar -cf {quoted_archive} "
-            f"-C {quoted_parent} {quoted_name}; "
+            f"-C {quoted_parent} -- {quoted_name}; "
             f"else echo 'no such file or directory' >&2; exit {_MISSING}; fi"
         )
-        result = await self._exec_run(["sh", "-c", pack_script])
-        if result.state == "exited" and result.exit_code == _MISSING:
-            raise FileNotFoundError(f"{remote} does not exist in the sandbox")
-        if not result.ok:
-            raise ZeishError(
-                f"download pack failed ({result.state} {result.exit_code}): {result.stderr.strip()}"
-            )
-
         try:
+            result = await self._exec_run(["sh", "-c", pack_script])
+            if result.state == "exited" and result.exit_code == _MISSING:
+                raise FileNotFoundError(f"{remote} does not exist in the sandbox")
+            if not result.ok:
+                raise ZeishError(
+                    f"download pack failed ({result.state} {result.exit_code}): "
+                    f"{result.stderr.strip()}"
+                )
+
             size_result = await self._exec_run(["sh", "-c", f"wc -c < {quoted_archive}"])
             if not size_result.ok or size_result.truncated:
                 raise UnavailableError("could not read the packed archive size")
@@ -243,7 +257,9 @@ class AsyncFiles:
                 sink.write(data)
         finally:
             try:
-                await self._exec_run(["rm", "-f", "--", archive_path])
+                await self._exec_run(
+                    ["sh", "-c", 'rm -f -- "$1" && rmdir -- "$2"', "sh", archive_path, stage]
+                )
             except ZeishError:
                 pass
 
