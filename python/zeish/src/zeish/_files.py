@@ -35,7 +35,9 @@ _SPOOL = 8 << 20
 _MISSING = 44  # exit code the download script uses for a missing path
 
 # $1 = target directory. Extracting as root keeps archive modes; owners are root (see _pack).
-_UNPACK = 'mkdir -p "$1" && exec tar -xf - -C "$1"'
+# tar can finish at the archive end marker before SendInput closes stdin.
+# Keep the FIFO reader alive until EOF, while preserving extraction failures.
+_UNPACK = 'mkdir -p "$1" && tar -xf - -C "$1" && cat >/dev/null'
 
 
 @dataclass(frozen=True)

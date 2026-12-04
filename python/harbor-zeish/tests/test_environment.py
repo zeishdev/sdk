@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy
@@ -62,6 +63,12 @@ async def test_start_maps_config_and_stop_deletes_sandbox(tmp_path: Path, monkey
     calls: dict[str, object] = {}
 
     class FakeSandbox:
+        class exec:
+            @staticmethod
+            async def run(argv, **kwargs):
+                calls["initialize"] = (argv, kwargs)
+                return SimpleNamespace(ok=True)
+
         async def destroy(self) -> None:
             calls["destroyed"] = True
 
@@ -94,6 +101,11 @@ async def test_start_maps_config_and_stop_deletes_sandbox(tmp_path: Path, monkey
     assert create["ephemeral"] is True
     assert create["ttl"] == 600
     assert create["internet"] is None
+    assert calls["initialize"] == (
+        ["install", "-d", "-m", "0777", "--", "/logs/agent", "/logs/user-agent",
+         "/logs/verifier", "/logs/artifacts"],
+        {"cwd": "/", "user": "root"},
+    )
 
     await environment.stop()
     assert calls["destroyed"] is True
@@ -163,6 +175,12 @@ async def test_stop_without_delete_keeps_live_sandbox(tmp_path: Path, monkeypatc
     calls: dict[str, object] = {}
 
     class FakeSandbox:
+        class exec:
+            @staticmethod
+            async def run(argv, **kwargs):
+                calls["initialize"] = (argv, kwargs)
+                return SimpleNamespace(ok=True)
+
         async def destroy(self) -> None:
             calls["destroyed"] = True
 

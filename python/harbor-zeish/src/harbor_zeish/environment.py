@@ -9,6 +9,7 @@ from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.environments.capabilities import EnvironmentCapabilities
 from harbor.environments.options import EnvironmentOptions
 from harbor.models.task.config import NetworkMode, NetworkPolicy
+from harbor.models.trial.paths import EnvironmentPaths
 from pydantic import Field
 
 from zeish import AsyncSandbox, AsyncZeish, InternetPolicy
@@ -128,8 +129,20 @@ class ZeishEnvironment(BaseEnvironment):
                 wait=True,
             )
             self._client = client
+            paths = EnvironmentPaths.for_os(self.os)
+            log_dirs = [str(path) for path in (
+                paths.agent_dir, paths.user_agent_dir, paths.verifier_dir, paths.artifacts_dir
+            )]
+            result = await self._sandbox.exec.run(
+                ["install", "-d", "-m", "0777", "--", *log_dirs], cwd="/", user="root"
+            )
+            if not result.ok:
+                raise RuntimeError(f"Could not initialize Harbor log directories: {result.stderr}")
         except BaseException:
-            await client.aclose()
+            if self._client is None:
+                await client.aclose()
+            else:
+                await self.stop()
             raise
 
     async def stop(self, delete: bool = True) -> None:
