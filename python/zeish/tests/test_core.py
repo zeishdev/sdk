@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import tarfile
 from pathlib import Path
 
 import pytest
 from fake_backend import FakeBackend
 from zeish._exec import command_spec
+from zeish._files import _UNPACK
 
 import zeish
 
@@ -36,6 +39,35 @@ async def test_dropped_run_stream_fails_without_unsupported_attach(fake: FakeBac
         with pytest.raises(zeish.UnavailableError, match="Run stream dropped"):
             await sb.exec.run("i=0; while [ $i -lt 500 ]; do echo $i; i=$((i+1)); done")
         assert fake.faults.calls["exec.attach"] == 0
+
+
+async def test_tar_upload_keeps_stdin_open_until_client_closes_it(tmp_path: Path) -> None:
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        entry = tarfile.TarInfo("proof")
+        entry.size = 2
+        tar.addfile(entry, io.BytesIO(b"ok"))
+
+    process = await asyncio.create_subprocess_exec(
+        "sh", "-c", _UNPACK, "sh", str(tmp_path),
+        stdin=asyncio.subprocess.PIPE,
+    )
+    assert process.stdin is not None
+    try:
+        process.stdin.write(archive.getvalue())
+        await process.stdin.drain()
+        async with asyncio.timeout(5):
+            while not (tmp_path / "proof").exists():
+                await asyncio.sleep(0.01)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(process.wait(), timeout=0.2)
+        process.stdin.close()
+        assert await asyncio.wait_for(process.wait(), timeout=5) == 0
+        assert (tmp_path / "proof").read_bytes() == b"ok"
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 async def test_large_file_round_trips_through_exec(fake: FakeBackend, tmp_path) -> None:
