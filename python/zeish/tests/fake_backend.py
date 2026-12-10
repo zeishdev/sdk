@@ -67,10 +67,36 @@ class FakeControl:
 
     async def create_sandbox(self, req: cpb.CreateSandboxRequest, *, headers=None, timeout_ms=None):
         self._auth("create_sandbox", headers)
-        if not req.name or not req.template_id:
+        key = dict(headers or {}).get("Idempotency-Key")
+        if key and key in self._b.replies:
+            return self._b.replies[key]
+        snapshot_id = req.source.snapshot_id
+        if not req.name or not (req.template_id or snapshot_id):
             raise ConnectError(Code.INVALID_ARGUMENT, "name and template_id are required")
-        sb = self._b.new_sandbox(req.name, req.template_id, dict(req.labels))
-        return cpb.CreateSandboxResponse(sandbox=sb)
+        # Same rules as apps/api sandbox provisioning.
+        if req.ephemeral != (1 <= req.ttl_seconds <= 86400):
+            raise ConnectError(Code.INVALID_ARGUMENT, "ttl_seconds goes with ephemeral")
+        source = None
+        if snapshot_id:
+            snaps = [s for group in self._b.snapshots.values() for s in group]
+            source = next((s for s in snaps if s.id == snapshot_id), None)
+            if source is None:
+                raise ConnectError(Code.NOT_FOUND, f"snapshot {snapshot_id} not found")
+        made = []
+        for index in range(req.count or 1):
+            name = f"{req.name}-{index}" if req.count > 1 else req.name
+            sb = self._b.new_sandbox(name, req.template_id, dict(req.labels))
+            if source:
+                shutil.copytree(
+                    self._b.workspace(source.sandbox_id),
+                    self._b.workspace(sb.id),
+                    dirs_exist_ok=True,
+                )
+            made.append(sb)
+        response = cpb.CreateSandboxResponse(sandbox=made[0], sandboxes=made)
+        if key:
+            self._b.replies[key] = response
+        return response
 
     async def get_sandbox(self, req, *, headers=None, timeout_ms=None):
         self._auth("get_sandbox", headers)
@@ -477,6 +503,7 @@ class FakeBackend:
         self.sandboxes: dict[str, cpb.Sandbox] = {}
         self.snapshots: dict[str, list[cpb.Snapshot]] = defaultdict(list)
         self.policy_rules: dict[str, str] = {}
+        self.replies: dict[str, cpb.CreateSandboxResponse] = {}
         self.tokens: dict[str, str] = {}
         self.executions: dict[str, _Execution] = {}
         self._polls: dict[str, int] = defaultdict(int)

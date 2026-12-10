@@ -65,7 +65,7 @@ read the fixture it produces).
 - Output streams are separate and byte-exact. Detached executions resume with `Attach`;
   `Run` streams are not attachable and report `UNAVAILABLE` if the connection drops.
 - Transfers work on any absolute path as root and preserve file modes.
-- Unary control calls retry `unavailable` only when idempotent; creates are not retried
-  until they carry an idempotency key (P1-5).
+- Unary control calls retry `unavailable` only when idempotent. Creates, clones and
+  snapshots carry an idempotency key, so they are retried.
 - A rejected data-plane token is refreshed once, transparently.
 - Destroy is idempotent.

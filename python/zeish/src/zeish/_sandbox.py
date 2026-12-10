@@ -37,6 +37,8 @@ _ACCESS_SKEW = 30.0
 _TERMINAL = {"failed", "destroying", "destroyed"}
 EPHEMERAL_LABEL = "zeish.dev/ephemeral"
 TTL_LABEL = "zeish.dev/ttl-seconds"
+DEFAULT_TTL = 3600
+MAX_TTL = 86400
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -375,7 +377,7 @@ class AsyncSandbox:
             cpb.CreateSnapshotRequest(
                 id=self.id, display_name=name or f"snap-{uuid.uuid4().hex[:8]}"
             ),
-            idempotent=bool(headers),
+            idempotent=True,
             timeout=timeout,
             extra_headers=headers,
         )
@@ -407,7 +409,7 @@ class AsyncSandbox:
             cpb.CloneSandboxRequest(
                 id=self.id, name=name or f"{self.info.name}-clone-{uuid.uuid4().hex[:6]}"
             ),
-            idempotent=bool(headers),
+            idempotent=True,
             timeout=self._client.options.ready_timeout,
             extra_headers=headers,
         )
@@ -455,10 +457,12 @@ class AsyncSandboxes:
         allow_queue: bool = False,
         wait: bool = True,
     ) -> AsyncSandbox:
-        """Create one sandbox from a template (``template=`` or ``source=TemplateSource``).
+        """Create one sandbox from a template or a snapshot.
 
-        ``ephemeral``/``ttl``: HOOK(P1-2). Sent as labels today, and this client destroys
-        ephemeral sandboxes when it closes; the server enforces both once P1-2 lands.
+        An ``ephemeral`` sandbox is destroyed by the server after ``ttl`` seconds
+        (default 3600, at most 86400), and by this client when it closes. It can't use
+        persistent volumes. ``allow_queue`` queues the create when the organization is
+        at its concurrency limit instead of failing.
         """
         source = _resolve_source(template, source)
         if internet is not None:
@@ -466,8 +470,6 @@ class AsyncSandboxes:
                 "create-time internet policy is unavailable; refusing to start a sandbox "
                 "before its requested egress policy can be enforced"
             )
-        # P1-5 sends the key in the Idempotency-Key header.
-        key = idempotency_key or str(uuid.uuid4())
         req = self._create_request(
             source=source,
             name=name or f"sb-{uuid.uuid4().hex[:10]}",
@@ -482,63 +484,21 @@ class AsyncSandboxes:
         resp = await self._client._control(
             "create_sandbox",
             req,
-            idempotent=bool(_idempotency_headers(key)),
+            idempotent=True,
             timeout=self._client.options.ready_timeout,
-            extra_headers=_idempotency_headers(key),
+            extra_headers=_idempotency_headers(idempotency_key),
         )
         sb = self._client._track(AsyncSandbox(self._client, resp.sandbox), ephemeral=ephemeral)
         return await sb._ready_or_destroy() if wait else sb
 
     async def create_many(self, count: int, **kwargs: Any) -> list[AsyncSandbox]:
-        """Create ``count`` identical sandboxes (a GRPO group); all or nothing.
-
-        Uses the P1-4 server group request when the generated proto includes it.
-        Older generated clients use parallel creates. Capability detection is
-        local and deterministic: a server/RPC error is never retried as N creates.
-        """
+        """Create ``count`` identical sandboxes in one server request; all or nothing."""
         if count < 1 or count > 64:
             raise ValueError("count must be between 1 and 64")
         name = kwargs.pop("name", None) or f"grp-{uuid.uuid4().hex[:8]}"
-        if _has_field(cpb.CreateSandboxRequest, "count") and _has_field(
-            cpb.CreateSandboxResponse, "sandboxes"
-        ):
-            return await self._create_group(count=count, name=name, **kwargs)
-        group_key = kwargs.pop("idempotency_key", None)
-        made: list[AsyncSandbox] = []
-
-        async def create_member(index: int) -> AsyncSandbox:
-            sb = await self.create(
-                name=f"{name}-{index}",
-                idempotency_key=f"{group_key}:{index}" if group_key else None,
-                **kwargs,
-            )
-            made.append(sb)
-            return sb
-
-        tasks = [asyncio.create_task(create_member(index)) for index in range(count)]
-
-        async def cleanup() -> None:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await asyncio.gather(*(sb.destroy() for sb in made), return_exceptions=True)
-
-        try:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-        except asyncio.CancelledError:
-            await asyncio.shield(cleanup())
-            raise
-        failed = [r for r in results if isinstance(r, BaseException)]
-        if failed:
-            await asyncio.shield(cleanup())
-            raise failed[0]
-        return [r for r in results if isinstance(r, AsyncSandbox)]
-
-    async def _create_group(self, *, count: int, name: str, **kwargs: Any) -> list[AsyncSandbox]:
         source = _resolve_source(kwargs.pop("template", None), kwargs.pop("source", None))
         wait = kwargs.pop("wait", True)
-        key = kwargs.pop("idempotency_key", None) or str(uuid.uuid4())
+        key = kwargs.pop("idempotency_key", None)
         allow_queue = kwargs.pop("allow_queue", False)
         req = self._create_request(
             source=source,
@@ -563,7 +523,7 @@ class AsyncSandboxes:
         response = await self._client._control(
             "create_sandbox",
             req,
-            idempotent=bool(_idempotency_headers(key)),
+            idempotent=True,
             timeout=self._client.options.ready_timeout,
             extra_headers=_idempotency_headers(key),
         )
@@ -614,10 +574,14 @@ class AsyncSandboxes:
         allow_queue: bool = False,
     ) -> cpb.CreateSandboxRequest:
         all_labels = dict(labels or {})
+        if ttl is not None and not ephemeral:
+            raise ValueError("ttl= needs ephemeral=True")
         if ephemeral:
+            ttl = DEFAULT_TTL if ttl is None else int(ttl)
+            if not 1 <= ttl <= MAX_TTL:
+                raise ValueError(f"ttl must be between 1 and {MAX_TTL} seconds")
             all_labels[EPHEMERAL_LABEL] = "true"
-        if ttl:
-            all_labels[TTL_LABEL] = str(int(ttl))
+            all_labels[TTL_LABEL] = str(ttl)
         req = cpb.CreateSandboxRequest(
             name=name,
             template_id=source.id if isinstance(source, TemplateSource) else "",
@@ -625,21 +589,14 @@ class AsyncSandboxes:
             cpu=cpu or 0,
             memory=memory_mb or 0,
             labels=all_labels,
+            ephemeral=ephemeral,
+            ttl_seconds=ttl or 0,
+            allow_queue=allow_queue,
         )
         if isinstance(source, SnapshotSource):
-            if not _has_field(cpb.CreateSandboxRequest, "source"):
-                raise NotSupportedError(
-                    "creating from a snapshot needs P1-4 CreateSandboxRequest.source"
-                )
             req.source.snapshot_id = source.id
         if count is not None:
-            if not _has_field(cpb.CreateSandboxRequest, "count"):
-                raise NotSupportedError("group create needs P1-4 CreateSandboxRequest.count")
             req.count = count
-        if _has_field(cpb.CreateSandboxRequest, "allow_queue"):
-            req.allow_queue = allow_queue
-        elif allow_queue:
-            raise NotSupportedError("queue admission needs P1-5 CreateSandboxRequest.allow_queue")
         return req
 
     async def get(self, sandbox_id: str, *, wait: bool = False) -> AsyncSandbox:
@@ -674,13 +631,6 @@ def _resolve_source(template: str | None, source: Source | None) -> Source:
     return source
 
 
-def _has_field(message_type: type, name: str) -> bool:
-    """Inspect the generated proto, never infer support from a failed RPC."""
-    return name in message_type.DESCRIPTOR.fields_by_name
-
-
 def _idempotency_headers(key: str | None = None) -> dict[str, str]:
-    """Send mutation keys after the P1-5 admission proto is generated."""
-    if not _has_field(cpb.CreateSandboxRequest, "allow_queue"):
-        return {}
+    """One key per logical mutation; retries reuse it so the server replays the result."""
     return {"Idempotency-Key": key or str(uuid.uuid4())}

@@ -18,12 +18,38 @@ class MachineKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     MACHINE_KIND_UNSPECIFIED: _ClassVar[MachineKind]
     MACHINE_KIND_SHARED: _ClassVar[MachineKind]
     MACHINE_KIND_DEDICATED: _ClassVar[MachineKind]
+
+class TemplateImageState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    TEMPLATE_IMAGE_STATE_UNSPECIFIED: _ClassVar[TemplateImageState]
+    TEMPLATE_IMAGE_STATE_PENDING: _ClassVar[TemplateImageState]
+    TEMPLATE_IMAGE_STATE_IMPORTING: _ClassVar[TemplateImageState]
+    TEMPLATE_IMAGE_STATE_READY: _ClassVar[TemplateImageState]
+    TEMPLATE_IMAGE_STATE_FAILED: _ClassVar[TemplateImageState]
+
+class TemplateBuildState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    TEMPLATE_BUILD_STATE_UNSPECIFIED: _ClassVar[TemplateBuildState]
+    TEMPLATE_BUILD_STATE_QUEUED: _ClassVar[TemplateBuildState]
+    TEMPLATE_BUILD_STATE_BUILDING: _ClassVar[TemplateBuildState]
+    TEMPLATE_BUILD_STATE_SUCCEEDED: _ClassVar[TemplateBuildState]
+    TEMPLATE_BUILD_STATE_FAILED: _ClassVar[TemplateBuildState]
 TEMPLATE_SCOPE_UNSPECIFIED: TemplateScope
 TEMPLATE_SCOPE_GLOBAL: TemplateScope
 TEMPLATE_SCOPE_ORGANIZATION: TemplateScope
 MACHINE_KIND_UNSPECIFIED: MachineKind
 MACHINE_KIND_SHARED: MachineKind
 MACHINE_KIND_DEDICATED: MachineKind
+TEMPLATE_IMAGE_STATE_UNSPECIFIED: TemplateImageState
+TEMPLATE_IMAGE_STATE_PENDING: TemplateImageState
+TEMPLATE_IMAGE_STATE_IMPORTING: TemplateImageState
+TEMPLATE_IMAGE_STATE_READY: TemplateImageState
+TEMPLATE_IMAGE_STATE_FAILED: TemplateImageState
+TEMPLATE_BUILD_STATE_UNSPECIFIED: TemplateBuildState
+TEMPLATE_BUILD_STATE_QUEUED: TemplateBuildState
+TEMPLATE_BUILD_STATE_BUILDING: TemplateBuildState
+TEMPLATE_BUILD_STATE_SUCCEEDED: TemplateBuildState
+TEMPLATE_BUILD_STATE_FAILED: TemplateBuildState
 
 class IngressExposure(_message.Message):
     __slots__ = ("mode", "protocol", "internal_port", "external_port", "access_policy")
@@ -40,7 +66,7 @@ class IngressExposure(_message.Message):
     def __init__(self, mode: _Optional[str] = ..., protocol: _Optional[str] = ..., internal_port: _Optional[int] = ..., external_port: _Optional[int] = ..., access_policy: _Optional[str] = ...) -> None: ...
 
 class Template(_message.Message):
-    __slots__ = ("id", "name", "description", "registry_path", "cpu_cores", "memory_mb", "storage_gb", "machine_kind", "ingress", "icon_url", "is_public", "scope", "organization_id", "source_template_id", "created_at", "updated_at", "deleted_at")
+    __slots__ = ("id", "name", "description", "registry_path", "cpu_cores", "memory_mb", "storage_gb", "machine_kind", "ingress", "icon_url", "is_public", "scope", "organization_id", "source_template_id", "created_at", "updated_at", "deleted_at", "image", "build")
     ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
@@ -58,6 +84,8 @@ class Template(_message.Message):
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     DELETED_AT_FIELD_NUMBER: _ClassVar[int]
+    IMAGE_FIELD_NUMBER: _ClassVar[int]
+    BUILD_FIELD_NUMBER: _ClassVar[int]
     id: str
     name: str
     description: str
@@ -75,7 +103,107 @@ class Template(_message.Message):
     created_at: str
     updated_at: str
     deleted_at: str
-    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., registry_path: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., storage_gb: _Optional[int] = ..., machine_kind: _Optional[_Union[MachineKind, str]] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., icon_url: _Optional[str] = ..., is_public: _Optional[bool] = ..., scope: _Optional[_Union[TemplateScope, str]] = ..., organization_id: _Optional[str] = ..., source_template_id: _Optional[str] = ..., created_at: _Optional[str] = ..., updated_at: _Optional[str] = ..., deleted_at: _Optional[str] = ...) -> None: ...
+    image: TemplateImage
+    build: TemplateBuild
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., registry_path: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., storage_gb: _Optional[int] = ..., machine_kind: _Optional[_Union[MachineKind, str]] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., icon_url: _Optional[str] = ..., is_public: _Optional[bool] = ..., scope: _Optional[_Union[TemplateScope, str]] = ..., organization_id: _Optional[str] = ..., source_template_id: _Optional[str] = ..., created_at: _Optional[str] = ..., updated_at: _Optional[str] = ..., deleted_at: _Optional[str] = ..., image: _Optional[_Union[TemplateImage, _Mapping]] = ..., build: _Optional[_Union[TemplateBuild, _Mapping]] = ...) -> None: ...
+
+class TemplateImage(_message.Message):
+    __slots__ = ("id", "state", "failure_reason", "pinned_ref", "source_ref", "image_digest", "index_digest", "architecture", "layer_count", "compressed_size_bytes", "entrypoint", "cmd", "env", "working_dir", "user", "region_template_version_id", "ready_at")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    FAILURE_REASON_FIELD_NUMBER: _ClassVar[int]
+    PINNED_REF_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_REF_FIELD_NUMBER: _ClassVar[int]
+    IMAGE_DIGEST_FIELD_NUMBER: _ClassVar[int]
+    INDEX_DIGEST_FIELD_NUMBER: _ClassVar[int]
+    ARCHITECTURE_FIELD_NUMBER: _ClassVar[int]
+    LAYER_COUNT_FIELD_NUMBER: _ClassVar[int]
+    COMPRESSED_SIZE_BYTES_FIELD_NUMBER: _ClassVar[int]
+    ENTRYPOINT_FIELD_NUMBER: _ClassVar[int]
+    CMD_FIELD_NUMBER: _ClassVar[int]
+    ENV_FIELD_NUMBER: _ClassVar[int]
+    WORKING_DIR_FIELD_NUMBER: _ClassVar[int]
+    USER_FIELD_NUMBER: _ClassVar[int]
+    REGION_TEMPLATE_VERSION_ID_FIELD_NUMBER: _ClassVar[int]
+    READY_AT_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    state: TemplateImageState
+    failure_reason: str
+    pinned_ref: str
+    source_ref: str
+    image_digest: str
+    index_digest: str
+    architecture: str
+    layer_count: int
+    compressed_size_bytes: int
+    entrypoint: _containers.RepeatedScalarFieldContainer[str]
+    cmd: _containers.RepeatedScalarFieldContainer[str]
+    env: _containers.RepeatedScalarFieldContainer[str]
+    working_dir: str
+    user: str
+    region_template_version_id: str
+    ready_at: str
+    def __init__(self, id: _Optional[str] = ..., state: _Optional[_Union[TemplateImageState, str]] = ..., failure_reason: _Optional[str] = ..., pinned_ref: _Optional[str] = ..., source_ref: _Optional[str] = ..., image_digest: _Optional[str] = ..., index_digest: _Optional[str] = ..., architecture: _Optional[str] = ..., layer_count: _Optional[int] = ..., compressed_size_bytes: _Optional[int] = ..., entrypoint: _Optional[_Iterable[str]] = ..., cmd: _Optional[_Iterable[str]] = ..., env: _Optional[_Iterable[str]] = ..., working_dir: _Optional[str] = ..., user: _Optional[str] = ..., region_template_version_id: _Optional[str] = ..., ready_at: _Optional[str] = ...) -> None: ...
+
+class TemplateBuild(_message.Message):
+    __slots__ = ("id", "state", "failure_reason", "log_tail", "context_url", "dockerfile", "target", "build_args", "output_ref", "started_at", "finished_at")
+    class BuildArgsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    ID_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    FAILURE_REASON_FIELD_NUMBER: _ClassVar[int]
+    LOG_TAIL_FIELD_NUMBER: _ClassVar[int]
+    CONTEXT_URL_FIELD_NUMBER: _ClassVar[int]
+    DOCKERFILE_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    BUILD_ARGS_FIELD_NUMBER: _ClassVar[int]
+    OUTPUT_REF_FIELD_NUMBER: _ClassVar[int]
+    STARTED_AT_FIELD_NUMBER: _ClassVar[int]
+    FINISHED_AT_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    state: TemplateBuildState
+    failure_reason: str
+    log_tail: str
+    context_url: str
+    dockerfile: str
+    target: str
+    build_args: _containers.ScalarMap[str, str]
+    output_ref: str
+    started_at: str
+    finished_at: str
+    def __init__(self, id: _Optional[str] = ..., state: _Optional[_Union[TemplateBuildState, str]] = ..., failure_reason: _Optional[str] = ..., log_tail: _Optional[str] = ..., context_url: _Optional[str] = ..., dockerfile: _Optional[str] = ..., target: _Optional[str] = ..., build_args: _Optional[_Mapping[str, str]] = ..., output_ref: _Optional[str] = ..., started_at: _Optional[str] = ..., finished_at: _Optional[str] = ...) -> None: ...
+
+class BuildContext(_message.Message):
+    __slots__ = ("context_url", "dockerfile", "target", "build_args")
+    class BuildArgsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    CONTEXT_URL_FIELD_NUMBER: _ClassVar[int]
+    DOCKERFILE_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    BUILD_ARGS_FIELD_NUMBER: _ClassVar[int]
+    context_url: str
+    dockerfile: str
+    target: str
+    build_args: _containers.ScalarMap[str, str]
+    def __init__(self, context_url: _Optional[str] = ..., dockerfile: _Optional[str] = ..., target: _Optional[str] = ..., build_args: _Optional[_Mapping[str, str]] = ...) -> None: ...
+
+class TemplateSource(_message.Message):
+    __slots__ = ("oci_image_ref", "build_context")
+    OCI_IMAGE_REF_FIELD_NUMBER: _ClassVar[int]
+    BUILD_CONTEXT_FIELD_NUMBER: _ClassVar[int]
+    oci_image_ref: str
+    build_context: BuildContext
+    def __init__(self, oci_image_ref: _Optional[str] = ..., build_context: _Optional[_Union[BuildContext, _Mapping]] = ...) -> None: ...
 
 class TemplateVersion(_message.Message):
     __slots__ = ("id", "template_id", "version_number", "name", "description", "registry_path", "cpu_cores", "memory_mb", "storage_gb", "ingress", "icon_url", "is_public", "change_type", "reverted_from_version_id", "created_by_id", "created_at")
@@ -166,10 +294,12 @@ class GetTemplateResponse(_message.Message):
     def __init__(self, template: _Optional[_Union[Template, _Mapping]] = ...) -> None: ...
 
 class CreateTemplateRequest(_message.Message):
-    __slots__ = ("input",)
+    __slots__ = ("input", "source")
     INPUT_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
     input: TemplateInput
-    def __init__(self, input: _Optional[_Union[TemplateInput, _Mapping]] = ...) -> None: ...
+    source: TemplateSource
+    def __init__(self, input: _Optional[_Union[TemplateInput, _Mapping]] = ..., source: _Optional[_Union[TemplateSource, _Mapping]] = ...) -> None: ...
 
 class CreateTemplateResponse(_message.Message):
     __slots__ = ("template",)

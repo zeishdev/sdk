@@ -140,12 +140,31 @@ async def test_truncated_download_fails_without_extracting_partial_data(
         assert not target.exists()
 
 
-async def test_create_is_not_retried_without_idempotency(fake: FakeBackend) -> None:
+async def test_create_is_retried_with_one_idempotency_key(fake: FakeBackend) -> None:
     fake.faults.inject("create_sandbox", "unavailable")
     async with _client(fake) as z:
-        with pytest.raises(zeish.UnavailableError):
-            await z.sandboxes.create(template="t")
-        assert fake.faults.calls["create_sandbox"] == 1
+        await z.sandboxes.create(template="t")
+        assert fake.faults.calls["create_sandbox"] == 2
+        assert len(fake.sandboxes) == 1
+
+
+async def test_ephemeral_and_ttl_are_sent_to_the_server(fake: FakeBackend) -> None:
+    async with _client(fake) as z:
+        sb = await z.sandboxes.create(template="t", ephemeral=True)
+        assert sb.info.labels["zeish.dev/ttl-seconds"] == "3600"
+        with pytest.raises(ValueError, match="ephemeral"):
+            await z.sandboxes.create(template="t", ttl=60)
+        with pytest.raises(ValueError, match="86400"):
+            await z.sandboxes.create(template="t", ephemeral=True, ttl=86401)
+
+
+async def test_create_from_snapshot(fake: FakeBackend) -> None:
+    async with _client(fake) as z:
+        base = await z.sandboxes.create(template="t")
+        await base.files.write("state.txt", b"kept")
+        snap = await base.snapshot("base")
+        copy = await z.sandboxes.create(source=zeish.SnapshotSource(snap.id))
+        assert await copy.files.read("state.txt") == b"kept"
 
 
 async def test_ephemeral_sandboxes_are_destroyed_on_close(fake: FakeBackend) -> None:
@@ -168,43 +187,11 @@ async def test_create_many_is_all_or_nothing(fake: FakeBackend) -> None:
     async with _client(fake) as z:
         group = await z.sandboxes.create_many(4, template="t")
         assert len({sb.id for sb in group}) == 4
-        fake.faults.inject("create_sandbox", "resource_exhausted")
+        fake.faults.inject("create_sandbox", "resource_exhausted", times=4)  # every attempt
         with pytest.raises(zeish.RateLimitedError):
             await z.sandboxes.create_many(3, template="t")
         live = [s for s in fake.sandboxes.values() if s.status == 3]
         assert len(live) == 4  # the two that succeeded in the failed group were destroyed
-
-
-async def test_create_many_cancellation_drains_and_destroys_completed_members(
-    fake: FakeBackend, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    first_ready = asyncio.Event()
-    second_started = asyncio.Event()
-    second_drained = asyncio.Event()
-    async with _client(fake) as z:
-        create = z.sandboxes.create
-
-        async def create_member(*, name, **kwargs):
-            if name == "group-0":
-                sb = await create(name=name, **kwargs)
-                first_ready.set()
-                return sb
-            second_started.set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                second_drained.set()
-
-        monkeypatch.setattr(z.sandboxes, "create", create_member)
-        task = asyncio.create_task(z.sandboxes.create_many(2, name="group", template="t"))
-        await asyncio.wait_for(asyncio.gather(first_ready.wait(), second_started.wait()), timeout=2)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        assert second_drained.is_set()
-        assert fake.faults.calls["delete_sandbox"] == 1
-        assert await z.sandboxes.list() == []
 
 
 async def test_internet_policy_is_sent_as_policy_json(fake: FakeBackend) -> None:

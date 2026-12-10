@@ -6,11 +6,8 @@ from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPol
 from harbor.models.trial.paths import TrialPaths
 from harbor_zeish import environment as provider
 from harbor_zeish.environment import ZeishEnvironment
-from zeish._errors import UnavailableError
-from zeish._sandbox import AsyncSandboxes
 
 from zeish import ExecResult as SDKExecResult
-from zeish import _sandbox as sdk_sandbox
 
 
 def make_environment(tmp_path: Path, **kwargs) -> ZeishEnvironment:
@@ -205,30 +202,3 @@ async def test_stop_without_delete_keeps_live_sandbox(tmp_path: Path, monkeypatc
     assert environment._client is not None
     assert "destroyed" not in calls
     assert "closed" not in calls
-
-
-@pytest.mark.asyncio
-async def test_group_transport_failure_does_not_fall_back_to_single_creates(monkeypatch) -> None:
-    group_calls: list[int] = []
-    individual_calls: list[bool] = []
-    sandboxes = object.__new__(AsyncSandboxes)
-
-    async def fail_group(self, *, count, name, **kwargs):
-        group_calls.append(count)
-        raise UnavailableError("group request failed")
-
-    async def forbidden_create(self, **kwargs):
-        individual_calls.append(True)
-        raise AssertionError("must not split a failed group request into separate creates")
-
-    monkeypatch.setattr(
-        sdk_sandbox, "_has_field", lambda _message, field: field in {"count", "sandboxes"}
-    )
-    monkeypatch.setattr(AsyncSandboxes, "_create_group", fail_group)
-    monkeypatch.setattr(AsyncSandboxes, "create", forbidden_create)
-
-    with pytest.raises(UnavailableError, match="group request failed"):
-        await sandboxes.create_many(4, template="tmpl_dev")
-
-    assert group_calls == [4]
-    assert individual_calls == []

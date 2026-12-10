@@ -23,7 +23,9 @@ class ZeishEnvironmentOptions(EnvironmentOptions):
         description="Existing Zeish template ID. Defaults to ZEISH_TEMPLATE.",
     )
     region: str | None = Field(default=None, description="Zeish region for this sandbox.")
-    ttl: int = Field(default=3600, gt=0, description="Requested ephemeral sandbox TTL in seconds.")
+    ttl: int = Field(
+        default=3600, gt=0, le=86400, description="Requested ephemeral sandbox TTL in seconds."
+    )
 
 
 class ZeishEnvironment(BaseEnvironment):

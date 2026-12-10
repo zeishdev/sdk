@@ -6,7 +6,7 @@ Harbor's `BaseEnvironment` provider backed by the `zeish` Python SDK.
 
 For a local or development run, set `ZEISH_API_URL` to the Cloud API origin and
 `ZEISH_API_KEY` to a key for that environment. Set `ZEISH_TEMPLATE` to an existing
-template ID. Until P1-3's image-to-template API is available, use that template
+template ID. Until the SDK can create templates from images, use that template
 to supply the guest image for the task.
 
 ```toml
@@ -28,8 +28,8 @@ Leave `region` unset to use the Cloud API's default. `ZEISH_API_URL` defaults to
 The adapter requests an ephemeral sandbox, maps Harbor's lifecycle, exec, and
 file methods onto `zeish`, and deletes the sandbox during `stop()`.
 `stop(delete=False)` leaves the sandbox and client alive because Zeish currently
-has no suspend operation. TTL is recorded as SDK metadata today; machined-backed
-TTL enforcement arrives with P1-2.
+has no suspend operation. The server destroys the sandbox
+when its TTL passes (3600 seconds by default).
 
 Harbor's public network policy is supported. Restricted policies are rejected
 before provisioning because the current API applies egress rules after create,
