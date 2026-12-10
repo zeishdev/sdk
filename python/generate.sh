@@ -23,6 +23,8 @@ PATHS=(
   zeish/sandbox/control
   zeish/sandbox/exec
   zeish/sandbox/data
+  zeish/sandbox/session # imported by control, exec and data
+  zeish/sandbox/policy  # imported by control
   zeish/cloud/control/v1/internet_policy.proto
   zeish/cloud/control/v1/templates.proto
 )
