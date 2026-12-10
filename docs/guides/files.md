@@ -1,0 +1,37 @@
+# Files
+
+There are two ways to move data, with different path rules.
+
+## Workspace files
+
+`read`, `write`, `list`, `stat`, `exists`, `mkdir` and `remove` work inside
+`/workspace`. Paths are relative to it.
+
+```python
+await sandbox.files.write("src/main.py", b"print('hi')\n")
+data = await sandbox.files.read("src/main.py")
+
+for entry in await sandbox.files.list("src"):
+    print(entry.type, entry.path, entry.size)
+
+await sandbox.files.remove("src", recursive=True)
+```
+
+For large files, `read_stream` yields chunks instead of returning all the bytes.
+
+## Upload and download
+
+`upload` and `download` copy a file or a directory to or from any absolute path,
+as root, keeping file modes.
+
+```python
+await sandbox.files.upload("./project", "/opt/project")
+await sandbox.files.download("/var/log/app", "./logs")
+```
+
+Uploading a directory copies its contents into the target. The sandbox image
+needs a shell and `tar`; downloads also need `mktemp`, `dd` and `base64`.
+
+## Next
+
+[Sandbox lifecycle](lifecycle.md)
