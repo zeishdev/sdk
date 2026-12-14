@@ -196,7 +196,7 @@ class SandboxDesktopState(_message.Message):
     def __init__(self, available: _Optional[bool] = ..., primary_display: _Optional[str] = ...) -> None: ...
 
 class Sandbox(_message.Message):
-    __slots__ = ("id", "organization_id", "name", "slug", "endpoint_name", "labels", "status", "desired_status", "status_raw", "desired_status_raw", "template_id", "driver", "region", "cpu_cores", "memory_mb", "ingress", "preview_url", "primary_dns_name", "last_error", "created_by_user_id", "created_at", "updated_at", "deleted_at", "runtime", "runtimes", "volumes", "desktop", "template_version_id", "shape_id", "workload_class", "network_policy_binding", "delete_volumes_on_delete", "admission")
+    __slots__ = ("id", "organization_id", "name", "slug", "endpoint_name", "labels", "status", "desired_status", "status_raw", "desired_status_raw", "template_id", "driver", "region", "cpu_cores", "memory_mb", "ingress", "preview_url", "primary_dns_name", "last_error", "created_by_user_id", "created_at", "updated_at", "deleted_at", "runtime", "runtimes", "volumes", "desktop", "template_version_id", "shape_id", "workload_class", "network_policy_binding", "delete_volumes_on_delete", "admission", "idle_suspend_after_seconds")
     class LabelsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -237,6 +237,7 @@ class Sandbox(_message.Message):
     NETWORK_POLICY_BINDING_FIELD_NUMBER: _ClassVar[int]
     DELETE_VOLUMES_ON_DELETE_FIELD_NUMBER: _ClassVar[int]
     ADMISSION_FIELD_NUMBER: _ClassVar[int]
+    IDLE_SUSPEND_AFTER_SECONDS_FIELD_NUMBER: _ClassVar[int]
     id: str
     organization_id: str
     name: str
@@ -270,7 +271,8 @@ class Sandbox(_message.Message):
     network_policy_binding: _policy_pb2.NetworkPolicyBinding
     delete_volumes_on_delete: bool
     admission: SandboxAdmission
-    def __init__(self, id: _Optional[str] = ..., organization_id: _Optional[str] = ..., name: _Optional[str] = ..., slug: _Optional[str] = ..., endpoint_name: _Optional[str] = ..., labels: _Optional[_Mapping[str, str]] = ..., status: _Optional[_Union[SandboxState, str]] = ..., desired_status: _Optional[_Union[SandboxState, str]] = ..., status_raw: _Optional[str] = ..., desired_status_raw: _Optional[str] = ..., template_id: _Optional[str] = ..., driver: _Optional[_Union[SandboxDriver, str]] = ..., region: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., preview_url: _Optional[str] = ..., primary_dns_name: _Optional[str] = ..., last_error: _Optional[str] = ..., created_by_user_id: _Optional[str] = ..., created_at: _Optional[str] = ..., updated_at: _Optional[str] = ..., deleted_at: _Optional[str] = ..., runtime: _Optional[_Union[SandboxRuntime, _Mapping]] = ..., runtimes: _Optional[_Iterable[_Union[SandboxRuntime, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[VolumeRef, _Mapping]]] = ..., desktop: _Optional[_Union[SandboxDesktopState, _Mapping]] = ..., template_version_id: _Optional[str] = ..., shape_id: _Optional[str] = ..., workload_class: _Optional[_Union[_policy_pb2.WorkloadClass, str]] = ..., network_policy_binding: _Optional[_Union[_policy_pb2.NetworkPolicyBinding, _Mapping]] = ..., delete_volumes_on_delete: _Optional[bool] = ..., admission: _Optional[_Union[SandboxAdmission, _Mapping]] = ...) -> None: ...
+    idle_suspend_after_seconds: int
+    def __init__(self, id: _Optional[str] = ..., organization_id: _Optional[str] = ..., name: _Optional[str] = ..., slug: _Optional[str] = ..., endpoint_name: _Optional[str] = ..., labels: _Optional[_Mapping[str, str]] = ..., status: _Optional[_Union[SandboxState, str]] = ..., desired_status: _Optional[_Union[SandboxState, str]] = ..., status_raw: _Optional[str] = ..., desired_status_raw: _Optional[str] = ..., template_id: _Optional[str] = ..., driver: _Optional[_Union[SandboxDriver, str]] = ..., region: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., preview_url: _Optional[str] = ..., primary_dns_name: _Optional[str] = ..., last_error: _Optional[str] = ..., created_by_user_id: _Optional[str] = ..., created_at: _Optional[str] = ..., updated_at: _Optional[str] = ..., deleted_at: _Optional[str] = ..., runtime: _Optional[_Union[SandboxRuntime, _Mapping]] = ..., runtimes: _Optional[_Iterable[_Union[SandboxRuntime, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[VolumeRef, _Mapping]]] = ..., desktop: _Optional[_Union[SandboxDesktopState, _Mapping]] = ..., template_version_id: _Optional[str] = ..., shape_id: _Optional[str] = ..., workload_class: _Optional[_Union[_policy_pb2.WorkloadClass, str]] = ..., network_policy_binding: _Optional[_Union[_policy_pb2.NetworkPolicyBinding, _Mapping]] = ..., delete_volumes_on_delete: _Optional[bool] = ..., admission: _Optional[_Union[SandboxAdmission, _Mapping]] = ..., idle_suspend_after_seconds: _Optional[int] = ...) -> None: ...
 
 class SecretReference(_message.Message):
     __slots__ = ("secret_id", "target", "target_name")
@@ -311,7 +313,7 @@ class SandboxAdmission(_message.Message):
     def __init__(self, queue_position: _Optional[int] = ..., estimated_start_at: _Optional[str] = ...) -> None: ...
 
 class CreateSandboxRequest(_message.Message):
-    __slots__ = ("name", "endpoint_name", "driver", "template_id", "region", "cpu", "memory", "network_id", "volume_ids", "create_volumes", "labels", "ingress", "secret_injection", "template_version_id", "shape_id", "session", "delete_volumes_on_delete", "ephemeral", "ttl_seconds", "allow_queue", "source", "count")
+    __slots__ = ("name", "endpoint_name", "driver", "template_id", "region", "cpu", "memory", "network_id", "volume_ids", "create_volumes", "labels", "ingress", "secret_injection", "template_version_id", "shape_id", "session", "delete_volumes_on_delete", "ephemeral", "ttl_seconds", "idle_suspend_after_seconds", "allow_queue", "source", "count")
     class LabelsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -338,6 +340,7 @@ class CreateSandboxRequest(_message.Message):
     DELETE_VOLUMES_ON_DELETE_FIELD_NUMBER: _ClassVar[int]
     EPHEMERAL_FIELD_NUMBER: _ClassVar[int]
     TTL_SECONDS_FIELD_NUMBER: _ClassVar[int]
+    IDLE_SUSPEND_AFTER_SECONDS_FIELD_NUMBER: _ClassVar[int]
     ALLOW_QUEUE_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     COUNT_FIELD_NUMBER: _ClassVar[int]
@@ -360,10 +363,11 @@ class CreateSandboxRequest(_message.Message):
     delete_volumes_on_delete: bool
     ephemeral: bool
     ttl_seconds: int
+    idle_suspend_after_seconds: int
     allow_queue: bool
     source: CreateSandboxSource
     count: int
-    def __init__(self, name: _Optional[str] = ..., endpoint_name: _Optional[str] = ..., driver: _Optional[_Union[SandboxDriver, str]] = ..., template_id: _Optional[str] = ..., region: _Optional[str] = ..., cpu: _Optional[int] = ..., memory: _Optional[int] = ..., network_id: _Optional[str] = ..., volume_ids: _Optional[_Iterable[str]] = ..., create_volumes: _Optional[_Iterable[_Union[CreateSandboxVolume, _Mapping]]] = ..., labels: _Optional[_Mapping[str, str]] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., secret_injection: _Optional[_Union[SecretInjection, _Mapping]] = ..., template_version_id: _Optional[str] = ..., shape_id: _Optional[str] = ..., session: _Optional[_Union[_context_pb2.SessionContext, _Mapping]] = ..., delete_volumes_on_delete: _Optional[bool] = ..., ephemeral: _Optional[bool] = ..., ttl_seconds: _Optional[int] = ..., allow_queue: _Optional[bool] = ..., source: _Optional[_Union[CreateSandboxSource, _Mapping]] = ..., count: _Optional[int] = ...) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., endpoint_name: _Optional[str] = ..., driver: _Optional[_Union[SandboxDriver, str]] = ..., template_id: _Optional[str] = ..., region: _Optional[str] = ..., cpu: _Optional[int] = ..., memory: _Optional[int] = ..., network_id: _Optional[str] = ..., volume_ids: _Optional[_Iterable[str]] = ..., create_volumes: _Optional[_Iterable[_Union[CreateSandboxVolume, _Mapping]]] = ..., labels: _Optional[_Mapping[str, str]] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., secret_injection: _Optional[_Union[SecretInjection, _Mapping]] = ..., template_version_id: _Optional[str] = ..., shape_id: _Optional[str] = ..., session: _Optional[_Union[_context_pb2.SessionContext, _Mapping]] = ..., delete_volumes_on_delete: _Optional[bool] = ..., ephemeral: _Optional[bool] = ..., ttl_seconds: _Optional[int] = ..., idle_suspend_after_seconds: _Optional[int] = ..., allow_queue: _Optional[bool] = ..., source: _Optional[_Union[CreateSandboxSource, _Mapping]] = ..., count: _Optional[int] = ...) -> None: ...
 
 class CreateSandboxSource(_message.Message):
     __slots__ = ("template_id", "snapshot_id")
