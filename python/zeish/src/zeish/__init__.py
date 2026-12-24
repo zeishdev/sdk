@@ -103,7 +103,7 @@ from zeish._sandbox import (
 )
 from zeish._sync import Zeish
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "ActionsResult",

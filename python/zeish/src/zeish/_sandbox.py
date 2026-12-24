@@ -7,7 +7,8 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -314,17 +315,21 @@ class _DataAccess:
 
     async def server_stream(
         self, service: Literal["exec", "data", "events", "desktop"], method: str, request: Any
-    ) -> AsyncIterator[Any]:
+    ) -> AsyncGenerator[Any, None]:
         """Server stream. Refreshes auth once if rejected before the first message; never
-        retries otherwise (a re-sent Run would start the command twice)."""
+        retries otherwise (a re-sent Run would start the command twice).
+
+        Use ``aclosing`` around a stream that may not be read to its end. One that is left
+        open is closed only while the event loop stops, which prints a traceback."""
         for attempt in (0, 1):
             plane, headers = await self.grant(force=attempt == 1)
             fn = getattr(getattr(plane, service), method)
             got_any = False
             try:
-                async for msg in fn(request, headers=headers):
-                    got_any = True
-                    yield msg
+                async with aclosing(fn(request, headers=headers)) as msgs:
+                    async for msg in msgs:
+                        got_any = True
+                        yield msg
                 return
             except ConnectError as err:
                 zerr = translate(err, f"{service}.{method}")
@@ -337,14 +342,15 @@ class _DataAccess:
         service: Literal["exec", "data", "events", "desktop"],
         method: str,
         requests: AsyncIterator[Any],
-    ) -> AsyncIterator[Any]:
+    ) -> AsyncGenerator[Any, None]:
         """Bidirectional stream. Never retried or re-authenticated: the request stream
         cannot be replayed."""
         plane, headers = await self.grant()
         fn = getattr(getattr(plane, service), method)
         try:
-            async for msg in fn(requests, headers=headers):
-                yield msg
+            async with aclosing(fn(requests, headers=headers)) as msgs:
+                async for msg in msgs:
+                    yield msg
         except ConnectError as err:
             raise translate(err, f"{service}.{method}") from err
 
@@ -786,24 +792,25 @@ class AsyncSandbox:
         )
         return [LogEntry(e.timestamp, e.service, e.message) for e in resp.entries]
 
-    async def watch_events(self, *, after_cursor: str = "") -> AsyncIterator[RuntimeEvent]:
+    async def watch_events(self, *, after_cursor: str = "") -> AsyncGenerator[RuntimeEvent, None]:
         """Live events from the sandbox, until the stream ends or the caller stops
         iterating. ``after_cursor`` resumes from a position."""
         req = evpb.WatchEventsRequest(sandbox_id=self.id, after_cursor=after_cursor)
-        async for resp in self._access.server_stream("events", "watch_events", req):
-            e = resp.event
-            kind = evpb.EventKind.Name(e.kind).removeprefix("EVENT_KIND_").lower()
-            yield RuntimeEvent(
-                kind,
-                e.sandbox_id,
-                e.runtime_id,
-                e.operation_id,
-                e.timestamp_unix_ms,
-                e.trace_id,
-                e.display,
-                e.message,
-                dict(e.attributes),
-            )
+        async with aclosing(self._access.server_stream("events", "watch_events", req)) as resps:
+            async for resp in resps:
+                e = resp.event
+                kind = evpb.EventKind.Name(e.kind).removeprefix("EVENT_KIND_").lower()
+                yield RuntimeEvent(
+                    kind,
+                    e.sandbox_id,
+                    e.runtime_id,
+                    e.operation_id,
+                    e.timestamp_unix_ms,
+                    e.trace_id,
+                    e.display,
+                    e.message,
+                    dict(e.attributes),
+                )
 
     async def events(self, *, limit: int = 0) -> list[SandboxEvent]:
         resp = await self._client._control(

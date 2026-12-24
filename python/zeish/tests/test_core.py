@@ -53,6 +53,55 @@ async def test_large_file_round_trips_through_exec(fake: FakeBackend, tmp_path) 
         assert (tmp_path / "back").read_bytes() == src.read_bytes()
 
 
+async def test_every_stream_is_closed_when_a_call_returns(
+    fake: FakeBackend, tmp_path, monkeypatch
+) -> None:
+    open_streams: list[str] = []
+
+    def tracked(cls: type, method: str) -> None:
+        original = getattr(cls, method)
+
+        async def stream(self, *args, **kwargs):
+            open_streams.append(method)
+            try:
+                async for msg in original(self, *args, **kwargs):
+                    yield msg
+                    await asyncio.sleep(0)
+            finally:
+                open_streams.remove(method)
+
+        monkeypatch.setattr(cls, method, stream)
+
+    for cls, method in [
+        (FakeExec, "run"),
+        (FakeExec, "attach"),
+        (FakeExec, "open_terminal"),
+        (FakeData, "read_file_stream"),
+    ]:
+        tracked(cls, method)
+
+    async with _client(fake) as z:
+        sb = await z.sandboxes.create(template="t")
+        files = sb.files
+        await files.write("a", b"x" * 300_000)
+        for call in (
+            lambda: files.read("a"),
+            lambda: files.upload(__file__, f"{fake.root}/b"),
+            lambda: files.download(f"{fake.root}/b", tmp_path / "b"),
+            lambda: sb.exec.run("echo hi"),
+            lambda: sb.exec.run("cat", stdin=b"hi"),
+        ):
+            await call()
+            assert open_streams == []
+
+        async with sb.exec.terminal() as term:
+            for _ in range(70):  # More than the terminal holds while nobody reads.
+                await term.write("x")
+            await asyncio.sleep(0.05)
+            assert open_streams == ["open_terminal"]
+        assert open_streams == []
+
+
 async def test_download_stages_outside_read_only_source_directory(
     fake: FakeBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

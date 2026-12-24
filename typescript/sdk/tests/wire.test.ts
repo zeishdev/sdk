@@ -6,6 +6,7 @@
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError, type ConnectRouter } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
+import { randomBytes } from 'node:crypto';
 import { createServer as createHttp1 } from 'node:http';
 import { createServer as createHttp2, type ServerHttp2Session } from 'node:http2';
 import type { AddressInfo } from 'node:net';
@@ -98,7 +99,8 @@ beforeAll(async () => {
         });
         router.service(SandboxDataService, {
           async *readFileStream() {
-            for (;;) yield create(ReadFileStreamResponseSchema, { data: new Uint8Array(1 << 20) });
+            const data = randomBytes(1 << 20); // zeros would get very small by compression
+            for (;;) yield create(ReadFileStreamResponseSchema, { data });
           },
           async writeFileStream(requests) {
             for await (const r of requests) written.push(Buffer.from(r.data));

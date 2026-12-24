@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 import shlex
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -222,10 +223,12 @@ class AsyncTerminal:
             yield item
 
     async def _read(self) -> None:
-        stream = self._access.bidi_stream("exec", "open_terminal", self._requests())
         try:
-            async for resp in stream:
-                await self._responses.put(resp)
+            async with aclosing(
+                self._access.bidi_stream("exec", "open_terminal", self._requests())
+            ) as stream:
+                async for resp in stream:
+                    await self._responses.put(resp)
         except asyncio.CancelledError:
             # ``close`` signals the end of output itself.
             raise
@@ -342,25 +345,27 @@ class AsyncExec:
         t0 = time.monotonic()
         buf: dict[StreamName, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
         exec_id = ""
-        events = self.stream(cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin, user=user)
-        async for ev in events:
-            if isinstance(ev, Started):
-                exec_id = ev.execution_id
-            elif isinstance(ev, Output):
-                buf[ev.stream] += ev.data
-                if on_output:
-                    on_output(ev)
-            else:
-                return ExecResult(
-                    exit_code=ev.exit_code,
-                    state=ev.state,
-                    stdout_bytes=bytes(buf["stdout"]),
-                    stderr_bytes=bytes(buf["stderr"]),
-                    signal=ev.signal,
-                    execution_id=exec_id,
-                    duration=time.monotonic() - t0,
-                    truncated=ev.truncated,
-                )
+        async with aclosing(
+            self.stream(cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin, user=user)
+        ) as events:
+            async for ev in events:
+                if isinstance(ev, Started):
+                    exec_id = ev.execution_id
+                elif isinstance(ev, Output):
+                    buf[ev.stream] += ev.data
+                    if on_output:
+                        on_output(ev)
+                else:
+                    return ExecResult(
+                        exit_code=ev.exit_code,
+                        state=ev.state,
+                        stdout_bytes=bytes(buf["stdout"]),
+                        stderr_bytes=bytes(buf["stderr"]),
+                        signal=ev.signal,
+                        execution_id=exec_id,
+                        duration=time.monotonic() - t0,
+                        truncated=ev.truncated,
+                    )
         raise UnavailableError("exec stream ended without an exit event")
 
     async def stream(  # noqa: ASYNC109 - timeout is part of the public command API.
@@ -372,23 +377,27 @@ class AsyncExec:
         timeout: float | None = None,  # noqa: ASYNC109 - timeout is part of the public command API.
         stdin: bytes | None = None,
         user: str | int | None = None,
-    ) -> AsyncIterator[ExecEvent]:
+    ) -> AsyncGenerator[ExecEvent, None]:
         """Yield ``Started``, then ``Output`` chunks, then one ``Exited``."""
         if stdin is not None:
             execution = await self.start(
                 cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin, user=user
             )
             yield Started(execution.id)
-            async for ev in execution.attach():
-                yield ev
+            async with aclosing(execution.attach()) as events:
+                async for ev in events:
+                    yield ev
             return
         spec = self._spec(cmd, cwd, env, timeout, None, user)
         try:
-            async for resp in self._access.server_stream("exec", "run", pb.RunRequest(spec=spec)):
-                ev = to_event(resp.event)
-                yield ev
-                if isinstance(ev, Exited):
-                    return
+            async with aclosing(
+                self._access.server_stream("exec", "run", pb.RunRequest(spec=spec))
+            ) as resps:
+                async for resp in resps:
+                    ev = to_event(resp.event)
+                    yield ev
+                    if isinstance(ev, Exited):
+                        return
         except UnavailableError as err:
             raise UnavailableError(
                 "Run stream dropped; Run executions cannot be resumed. Use exec.start() "
@@ -475,7 +484,7 @@ class AsyncExecution:
             if result.state != "running" or (deadline and time.monotonic() >= deadline):
                 return result
 
-    def attach(self, from_offset: int = 0) -> AsyncIterator[ExecEvent]:
+    def attach(self, from_offset: int = 0) -> AsyncGenerator[ExecEvent, None]:
         """Stream output from ``from_offset`` (per stream) through exit."""
         return _attach(self._access, self.id, {"stdout": from_offset, "stderr": from_offset})
 
@@ -547,27 +556,28 @@ class AsyncExecution:
 
 async def _attach(
     access: _DataAccess, execution_id: str, seen: dict[StreamName, int]
-) -> AsyncIterator[ExecEvent]:
+) -> AsyncGenerator[ExecEvent, None]:
     """Attach and yield only bytes past ``seen`` on each stream (Attach takes one offset)."""
     req = pb.AttachRequest(execution_id=execution_id, from_offset=min(seen.values()))
-    async for resp in access.server_stream("exec", "attach", req):
-        ev = to_event(resp.event)
-        if isinstance(ev, Started):
-            continue
-        if isinstance(ev, Output):
-            have = seen[ev.stream]
-            end = ev.offset + len(ev.data)
-            if ev.offset > have:
-                raise UnavailableError(
-                    "Attach output starts beyond the requested offset; the missing prefix "
-                    "has expired from the server's output journal"
-                )
-            if end <= have:
+    async with aclosing(access.server_stream("exec", "attach", req)) as resps:
+        async for resp in resps:
+            ev = to_event(resp.event)
+            if isinstance(ev, Started):
                 continue
-            if ev.offset < have:
-                ev = Output(ev.stream, ev.data[have - ev.offset :], have)
-            seen[ev.stream] = end
-        yield ev
-        if isinstance(ev, Exited):
-            return
+            if isinstance(ev, Output):
+                have = seen[ev.stream]
+                end = ev.offset + len(ev.data)
+                if ev.offset > have:
+                    raise UnavailableError(
+                        "Attach output starts beyond the requested offset; the missing prefix "
+                        "has expired from the server's output journal"
+                    )
+                if end <= have:
+                    continue
+                if ev.offset < have:
+                    ev = Output(ev.stream, ev.data[have - ev.offset :], have)
+                seen[ev.stream] = end
+            yield ev
+            if isinstance(ev, Exited):
+                return
     raise UnavailableError(f"attach to {execution_id} ended without an exit event")

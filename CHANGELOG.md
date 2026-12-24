@@ -2,6 +2,13 @@
 
 `zeish`, `@zeish/sdk` and `harbor-zeish` share one version number.
 
+## 0.2.1
+
+### Fixed
+
+- Python: a program that ends soon after `files.download` no longer prints a traceback. The
+  downloaded files were complete before too.
+
 ## 0.2.0
 
 If you upload files or pass `stdin`, update: earlier versions can lose data.

@@ -22,7 +22,8 @@ import shutil
 import tarfile
 import tempfile
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
@@ -145,17 +146,19 @@ class AsyncFiles:
 
     async def read(self, path: str) -> bytes:
         out = bytearray()
-        async for chunk in self.read_stream(path):
-            out += chunk
+        async with aclosing(self.read_stream(path)) as chunks:
+            async for chunk in chunks:
+                out += chunk
         return bytes(out)
 
-    async def read_stream(self, path: str) -> AsyncIterator[bytes]:
+    async def read_stream(self, path: str) -> AsyncGenerator[bytes, None]:
         req = dpb.ReadFileStreamRequest(path=path)
-        async for resp in self._access.server_stream("data", "read_file_stream", req):
-            if resp.data:
-                yield resp.data
-            if resp.eof:
-                return
+        async with aclosing(self._access.server_stream("data", "read_file_stream", req)) as resps:
+            async for resp in resps:
+                if resp.data:
+                    yield resp.data
+                if resp.eof:
+                    return
 
     async def write(self, path: str, data: bytes, *, mode: int = 0) -> FileInfo:
         return await self._write(path, data, mode=mode)
@@ -328,8 +331,9 @@ class AsyncFiles:
         if info.type != "directory":
             dest.parent.mkdir(parents=True, exist_ok=True)
             with await asyncio.to_thread(open, dest, "wb") as file:
-                async for chunk in self.read_stream(remote):
-                    file.write(chunk)
+                async with aclosing(self.read_stream(remote)) as chunks:
+                    async for chunk in chunks:
+                        file.write(chunk)
             return
         name = f".zeish-download-{uuid.uuid4().hex}.tar"
         try:
@@ -342,8 +346,9 @@ class AsyncFiles:
                     f"download failed ({result.state} {result.exit_code}): {result.stderr.strip()}"
                 )
             with tempfile.SpooledTemporaryFile(max_size=_SPOOL) as archive:
-                async for chunk in self.read_stream(name):
-                    archive.write(chunk)
+                async with aclosing(self.read_stream(name)) as chunks:
+                    async for chunk in chunks:
+                        archive.write(chunk)
                 archive.seek(0)
                 with tarfile.open(fileobj=archive, mode="r|") as tar:
                     _unpack(tar, dest)
@@ -392,7 +397,8 @@ class AsyncFiles:
             if result.ok or result.state == "running":
                 raise
             return result
-        return await _collect(execution.attach())
+        async with aclosing(execution.attach()) as events:
+            return await _collect(events)
 
     async def _discard(self, path: str) -> None:
         """Remove a temporary file without hiding the error that ended the transfer."""
@@ -476,13 +482,10 @@ class AsyncFiles:
 
     async def _exec_run(self, argv: list[str]) -> ExecResult:
         spec = command_spec(argv)
-        events = self._access.server_stream("exec", "run", epb.RunRequest(spec=spec))
-
-        async def converted() -> AsyncIterator[Started | Output | Exited]:
-            async for resp in events:
-                yield to_event(resp.event)
-
-        return await _collect(converted())
+        async with aclosing(
+            self._access.server_stream("exec", "run", epb.RunRequest(spec=spec))
+        ) as resps:
+            return await _collect(to_event(resp.event) async for resp in resps)
 
 
 async def _collect(

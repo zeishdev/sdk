@@ -1,6 +1,6 @@
 [project]
 name = "harbor-zeish"
-version = "0.2.0"
+version = "0.2.1"
 description = "Harbor environment provider for Zeish microVM sandboxes"
 readme = "README.md"
 license = "Apache-2.0"

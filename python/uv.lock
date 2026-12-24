@@ -1034,7 +1034,7 @@ tus = [
 
 [[package]]
 name = "harbor-zeish"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "harbor-zeish" }
 dependencies = [
     { name = "harbor" },
@@ -3257,7 +3257,7 @@ wheels = [
 
 [[package]]
 name = "zeish"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "zeish" }
 dependencies = [
     { name = "connect-python" },
