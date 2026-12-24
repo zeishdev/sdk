@@ -66,7 +66,7 @@ class IngressExposure(_message.Message):
     def __init__(self, mode: _Optional[str] = ..., protocol: _Optional[str] = ..., internal_port: _Optional[int] = ..., external_port: _Optional[int] = ..., access_policy: _Optional[str] = ...) -> None: ...
 
 class Template(_message.Message):
-    __slots__ = ("id", "name", "description", "registry_path", "cpu_cores", "memory_mb", "storage_gb", "machine_kind", "ingress", "icon_url", "is_public", "scope", "organization_id", "source_template_id", "created_at", "updated_at", "deleted_at", "image", "build", "allowed_shapes")
+    __slots__ = ("id", "name", "description", "registry_path", "cpu_cores", "memory_mb", "storage_gb", "machine_kind", "ingress", "icon_url", "is_public", "scope", "organization_id", "source_template_id", "created_at", "updated_at", "deleted_at", "image", "build", "allowed_shapes", "guest_os")
     ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
@@ -87,6 +87,7 @@ class Template(_message.Message):
     IMAGE_FIELD_NUMBER: _ClassVar[int]
     BUILD_FIELD_NUMBER: _ClassVar[int]
     ALLOWED_SHAPES_FIELD_NUMBER: _ClassVar[int]
+    GUEST_OS_FIELD_NUMBER: _ClassVar[int]
     id: str
     name: str
     description: str
@@ -107,7 +108,8 @@ class Template(_message.Message):
     image: TemplateImage
     build: TemplateBuild
     allowed_shapes: _containers.RepeatedCompositeFieldContainer[TemplateShape]
-    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., registry_path: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., storage_gb: _Optional[int] = ..., machine_kind: _Optional[_Union[MachineKind, str]] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., icon_url: _Optional[str] = ..., is_public: _Optional[bool] = ..., scope: _Optional[_Union[TemplateScope, str]] = ..., organization_id: _Optional[str] = ..., source_template_id: _Optional[str] = ..., created_at: _Optional[str] = ..., updated_at: _Optional[str] = ..., deleted_at: _Optional[str] = ..., image: _Optional[_Union[TemplateImage, _Mapping]] = ..., build: _Optional[_Union[TemplateBuild, _Mapping]] = ..., allowed_shapes: _Optional[_Iterable[_Union[TemplateShape, _Mapping]]] = ...) -> None: ...
+    guest_os: str
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., registry_path: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., storage_gb: _Optional[int] = ..., machine_kind: _Optional[_Union[MachineKind, str]] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., icon_url: _Optional[str] = ..., is_public: _Optional[bool] = ..., scope: _Optional[_Union[TemplateScope, str]] = ..., organization_id: _Optional[str] = ..., source_template_id: _Optional[str] = ..., created_at: _Optional[str] = ..., updated_at: _Optional[str] = ..., deleted_at: _Optional[str] = ..., image: _Optional[_Union[TemplateImage, _Mapping]] = ..., build: _Optional[_Union[TemplateBuild, _Mapping]] = ..., allowed_shapes: _Optional[_Iterable[_Union[TemplateShape, _Mapping]]] = ..., guest_os: _Optional[str] = ...) -> None: ...
 
 class TemplateShape(_message.Message):
     __slots__ = ("id", "cpu_cores", "memory_mb", "is_default")
@@ -256,7 +258,7 @@ class TemplateVersion(_message.Message):
     def __init__(self, id: _Optional[str] = ..., template_id: _Optional[str] = ..., version_number: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., registry_path: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., storage_gb: _Optional[int] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., icon_url: _Optional[str] = ..., is_public: _Optional[bool] = ..., change_type: _Optional[str] = ..., reverted_from_version_id: _Optional[str] = ..., created_by_id: _Optional[str] = ..., created_at: _Optional[str] = ...) -> None: ...
 
 class TemplateInput(_message.Message):
-    __slots__ = ("name", "description", "registry_path", "cpu_cores", "memory_mb", "storage_gb", "ingress", "icon_url", "is_public", "scope", "organization_id", "source_template_id")
+    __slots__ = ("name", "description", "registry_path", "cpu_cores", "memory_mb", "storage_gb", "ingress", "icon_url", "is_public", "scope", "organization_id", "source_template_id", "guest_os")
     NAME_FIELD_NUMBER: _ClassVar[int]
     DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
     REGISTRY_PATH_FIELD_NUMBER: _ClassVar[int]
@@ -269,6 +271,7 @@ class TemplateInput(_message.Message):
     SCOPE_FIELD_NUMBER: _ClassVar[int]
     ORGANIZATION_ID_FIELD_NUMBER: _ClassVar[int]
     SOURCE_TEMPLATE_ID_FIELD_NUMBER: _ClassVar[int]
+    GUEST_OS_FIELD_NUMBER: _ClassVar[int]
     name: str
     description: str
     registry_path: str
@@ -281,7 +284,8 @@ class TemplateInput(_message.Message):
     scope: TemplateScope
     organization_id: str
     source_template_id: str
-    def __init__(self, name: _Optional[str] = ..., description: _Optional[str] = ..., registry_path: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., storage_gb: _Optional[int] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., icon_url: _Optional[str] = ..., is_public: _Optional[bool] = ..., scope: _Optional[_Union[TemplateScope, str]] = ..., organization_id: _Optional[str] = ..., source_template_id: _Optional[str] = ...) -> None: ...
+    guest_os: str
+    def __init__(self, name: _Optional[str] = ..., description: _Optional[str] = ..., registry_path: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., storage_gb: _Optional[int] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., icon_url: _Optional[str] = ..., is_public: _Optional[bool] = ..., scope: _Optional[_Union[TemplateScope, str]] = ..., organization_id: _Optional[str] = ..., source_template_id: _Optional[str] = ..., guest_os: _Optional[str] = ...) -> None: ...
 
 class ListTemplatesRequest(_message.Message):
     __slots__ = ("scope",)

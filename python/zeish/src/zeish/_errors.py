@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 
@@ -66,6 +68,10 @@ _BY_CODE: dict[Code, type[ZeishError]] = {
 
 def translate(err: ConnectError, context: str = "") -> ZeishError:
     """Map a Connect/gRPC error to the SDK's exception hierarchy."""
+    # connectrpc reports a cancelled task as an error, which would hide the cancellation
+    # from ``asyncio.timeout`` and task groups.
+    if isinstance(err.__cause__, asyncio.CancelledError):
+        raise err.__cause__
     cls = _BY_CODE.get(err.code, ZeishError)
     message = f"{context}: {err.message}" if context else err.message
     if cls is NotSupportedError:

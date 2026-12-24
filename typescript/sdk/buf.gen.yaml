@@ -1,0 +1,11 @@
+# TypeScript codegen for @zeish/sdk. protoc-gen-es v2 emits messages and the Connect
+# service descriptors, so no separate connect-es plugin is needed. The plugin is
+# pinned in package.json (devDependencies) and must match the @bufbuild/protobuf
+# runtime range there.
+version: v2
+plugins:
+  - local: protoc-gen-es
+    out: src/gen
+    opt:
+      - target=ts
+      - import_extension=js

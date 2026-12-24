@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from connectrpc.errors import ConnectError
 
+from zeish._desktop import AsyncDesktop
 from zeish._errors import (
     AuthError,
     InvalidRequestError,
@@ -24,9 +25,10 @@ from zeish._errors import (
     translate,
 )
 from zeish._exec import AsyncExec, ExecDefaults
-from zeish._files import AsyncFiles
+from zeish._files import AsyncArtifacts, AsyncFiles
 from zeish._transport import call
 from zeish.cloud.control.v1 import internet_policy_pb2 as ipb
+from zeish.events.v1 import events_pb2 as evpb
 from zeish.sandbox.control.v1 import control_pb2 as cpb
 
 if TYPE_CHECKING:
@@ -40,6 +42,7 @@ TTL_LABEL = "zeish.dev/ttl-seconds"
 DEFAULT_TTL = 3600
 MAX_TTL = 86400
 _LOGGER = logging.getLogger(__name__)
+_UNSET: Any = object()
 
 
 # -- models ----------------------------------------------------------------------------
@@ -57,6 +60,7 @@ class SandboxInfo:
     memory_mb: int
     created_at: str
     last_error: str
+    guest_os: str = ""
 
     @classmethod
     def from_proto(cls, s: cpb.Sandbox) -> SandboxInfo:
@@ -71,6 +75,7 @@ class SandboxInfo:
             memory_mb=s.memory_mb,
             created_at=s.created_at,
             last_error=s.last_error,
+            guest_os=s.guest_os,
         )
 
 
@@ -85,6 +90,100 @@ class SnapshotInfo:
     @classmethod
     def from_proto(cls, s: cpb.Snapshot) -> SnapshotInfo:
         return cls(s.id, s.sandbox_id, s.display_name, s.status, s.created_at)
+
+
+@dataclass(frozen=True)
+class LogEntry:
+    timestamp: str
+    service: str
+    message: str
+
+
+@dataclass(frozen=True)
+class LogRecord:
+    """One stored log line from ``query_logs``."""
+
+    id: str
+    timestamp: str
+    source: str  # app or console
+    stream: str  # stdout, stderr or console
+    level: str
+    message: str
+    attributes: dict[str, str]
+
+
+@dataclass(frozen=True)
+class LogPage:
+    records: list[LogRecord]
+    next_cursor: str  # empty when there are no more records
+    backend: str
+    start: str
+    end: str
+    histogram: list[dict[str, Any]]
+    facets: dict[str, dict[str, int]]
+
+
+@dataclass(frozen=True)
+class TunnelAccess:
+    ws_url: str
+    token: str
+    expires_at: str
+
+
+@dataclass(frozen=True)
+class DesktopAccess:
+    token: str
+    expires_at: str
+    desktop_rpc_url: str
+    vnc_url: str
+    cdp_url: str
+    display: str
+
+
+@dataclass(frozen=True)
+class DesktopFork:
+    token: str
+    expires_at: str
+    desktop_rpc_url: str
+    desktop_session_base_url: str
+    scope: str
+    owner_token: str
+    hint: str
+    display: str = ""
+
+
+@dataclass(frozen=True)
+class RuntimeEvent:
+    """A live event from ``sandbox.watch_events`` (execution, desktop and lifecycle events)."""
+
+    kind: str  # for example "execution_started" or "sandbox_stopped"
+    sandbox_id: str
+    runtime_id: str
+    operation_id: str
+    timestamp_ms: int
+    trace_id: str
+    display: str
+    message: str
+    attributes: dict[str, str]
+
+
+@dataclass(frozen=True)
+class SandboxEvent:
+    id: str
+    type: str
+    status: str
+    source: str
+    timestamp: str
+    message: str
+
+
+@dataclass(frozen=True)
+class PreviewCode:
+    url: str
+    handoff_url: str
+    base_url: str
+    code: str
+    expires_at: str
 
 
 @dataclass(frozen=True)
@@ -142,37 +241,62 @@ def _parse_time(value: str) -> float:
 class _DataAccess:
     """Caches the sandbox's data-plane grant and runs calls with auth refresh + retries."""
 
-    def __init__(self, client: AsyncZeish, sandbox_id: str) -> None:
+    def __init__(self, client: AsyncZeish, sandbox_id: str, guest_os: str) -> None:
         self._client = client
         self._sandbox_id = sandbox_id
-        self._grant: tuple[str, str, float] | None = None  # url, token, expires_at
+        # An older server does not name the system.
+        self.is_linux = guest_os in ("", "linux")
+        # url, token, expires_at per kind: the desktop surface only accepts its own
+        # ``desktop:session`` credential, served from its own URL.
+        self._grants: dict[str, tuple[str, str, float]] = {}
         self._lock = asyncio.Lock()
 
-    async def grant(self, *, force: bool = False) -> tuple[Any, dict[str, str]]:
+    def require_linux(self, feature: str) -> None:
+        """For calls that run Linux programs in the sandbox."""
+        if not self.is_linux:
+            raise NotSupportedError(f"{feature} only available on Linux sandboxes")
+
+    async def grant(
+        self, *, force: bool = False, desktop: bool = False
+    ) -> tuple[Any, dict[str, str]]:
+        kind = "desktop" if desktop else "sandbox"
         async with self._lock:
-            if force or self._grant is None or self._grant[2] - time.time() < _ACCESS_SKEW:
-                resp = await self._client._control(
-                    "get_sandbox_access",
-                    cpb.GetSandboxAccessRequest(id=self._sandbox_id),
-                    idempotent=True,
-                )
-                self._grant = (resp.sandbox_rpc_url, resp.token, _parse_time(resp.expires_at))
-            url, token, _ = self._grant
+            grant = self._grants.get(kind)
+            if force or grant is None or grant[2] - time.time() < _ACCESS_SKEW:
+                if desktop:
+                    resp = await self._client._control(
+                        "create_desktop_access",
+                        cpb.CreateDesktopAccessRequest(id=self._sandbox_id),
+                        idempotent=False,
+                    )
+                    url = resp.desktop_rpc_url
+                else:
+                    resp = await self._client._control(
+                        "get_sandbox_access",
+                        cpb.GetSandboxAccessRequest(id=self._sandbox_id),
+                        idempotent=True,
+                    )
+                    url = resp.sandbox_rpc_url
+                grant = (url, resp.token, _parse_time(resp.expires_at))
+                self._grants[kind] = grant
+            url, token, _ = grant
         return self._client._backend.data_plane(url), {"authorization": f"Bearer {token}"}
 
     async def unary(
         self,
-        service: Literal["exec", "data"],
+        service: Literal["exec", "data", "events", "desktop"],
         method: str,
         request: Any,
         *,
         idempotent: bool,
         rpc_timeout: float | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> Any:
         opts = self._client.options
         timeout_ms = int((rpc_timeout or opts.request_timeout) * 1000)
         for attempt in (0, 1):
-            plane, headers = await self.grant(force=attempt == 1)
+            plane, headers = await self.grant(force=attempt == 1, desktop=service == "desktop")
+            headers = {**headers, **(extra_headers or {})}
             fn = getattr(getattr(plane, service), method)
             try:
                 return await call(
@@ -189,7 +313,7 @@ class _DataAccess:
         raise AssertionError("unreachable")
 
     async def server_stream(
-        self, service: Literal["exec", "data"], method: str, request: Any
+        self, service: Literal["exec", "data", "events", "desktop"], method: str, request: Any
     ) -> AsyncIterator[Any]:
         """Server stream. Refreshes auth once if rejected before the first message; never
         retries otherwise (a re-sent Run would start the command twice)."""
@@ -208,9 +332,25 @@ class _DataAccess:
                     continue
                 raise zerr from err
 
+    async def bidi_stream(
+        self,
+        service: Literal["exec", "data", "events", "desktop"],
+        method: str,
+        requests: AsyncIterator[Any],
+    ) -> AsyncIterator[Any]:
+        """Bidirectional stream. Never retried or re-authenticated: the request stream
+        cannot be replayed."""
+        plane, headers = await self.grant()
+        fn = getattr(getattr(plane, service), method)
+        try:
+            async for msg in fn(requests, headers=headers):
+                yield msg
+        except ConnectError as err:
+            raise translate(err, f"{service}.{method}") from err
+
     async def client_stream(
         self,
-        service: Literal["exec", "data"],
+        service: Literal["exec", "data", "events", "desktop"],
         method: str,
         requests: Callable[[], AsyncIterator[Any]],
     ) -> Any:
@@ -236,9 +376,11 @@ class AsyncSandbox:
     def __init__(self, client: AsyncZeish, proto: cpb.Sandbox) -> None:
         self._client = client
         self._proto = proto
-        self._access = _DataAccess(client, proto.id)
+        self._access = _DataAccess(client, proto.id, proto.guest_os)
         self.exec = AsyncExec(self._access, ExecDefaults())
         self.files = AsyncFiles(self._access)
+        self.desktop = AsyncDesktop(self._access)
+        self.artifacts = AsyncArtifacts(self._access)
 
     @property
     def id(self) -> str:
@@ -293,7 +435,8 @@ class AsyncSandbox:
             while True:
                 try:
                     await self._access.grant(force=True)
-                    probe = await self.exec.run(["true"])
+                    # A shell line, which needs no particular program.
+                    probe = await self.exec.run("exit 0")
                     if probe.ok:
                         return self
                     detail = f"probe {probe.state} (exit {probe.exit_code})"
@@ -400,6 +543,276 @@ class AsyncSandbox:
             cpb.DeleteSnapshotRequest(id=self.id, snapshot_id=snapshot_id),
             idempotent=True,
         )
+
+    async def kill(self) -> SandboxInfo:
+        """Force-stop the sandbox without a graceful shutdown."""
+        return await self._lifecycle("kill_sandbox", cpb.KillSandboxRequest)
+
+    async def terminal_url(self) -> str:
+        """Short-lived browser terminal URL (empty when unavailable)."""
+        resp = await self._client._control(
+            "get_terminal_url", cpb.GetTerminalUrlRequest(id=self.id), idempotent=True
+        )
+        return resp.url
+
+    async def preview_code(self, port: int, *, path: str = "", ttl_seconds: int = 0) -> PreviewCode:
+        """Mint a preview URL for a port served inside the sandbox."""
+        resp = await self._client._control(
+            "create_preview_code",
+            cpb.CreatePreviewCodeRequest(id=self.id, port=port, path=path, ttl_seconds=ttl_seconds),
+            idempotent=False,
+        )
+        return PreviewCode(resp.url, resp.handoff_url, resp.base_url, resp.code, resp.expires_at)
+
+    async def share_port(self, port: int, policy: str) -> SandboxInfo:
+        """Set who can reach a port: ``"org"`` or ``"public"``."""
+        resp = await self._client._control(
+            "share_port",
+            cpb.SharePortRequest(id=self.id, port=port, policy=policy),
+            idempotent=True,
+        )
+        self._proto = resp.sandbox
+        return self.info
+
+    async def update(
+        self,
+        *,
+        name: str | None = None,
+        template_id: str | None = None,
+        region: str | None = None,
+        cpu: int | None = None,
+        memory: int | None = None,
+        network_id: str | None = _UNSET,
+        volume_ids: list[str] | None = None,
+        labels: dict[str, str] | None = None,
+    ) -> SandboxInfo:
+        """Change the given settings. ``network_id=None`` detaches the network; ``volume_ids``
+        and ``labels`` replace the current sets (an empty value clears them)."""
+        request = cpb.UpdateSandboxRequest(
+            id=self.id,
+            name=name or "",
+            template_id=template_id or "",
+            region=region or "",
+            cpu=cpu or 0,
+            memory=memory or 0,
+        )
+        changed = any(v is not None for v in (name, template_id, region, cpu, memory))
+        if network_id is not _UNSET:
+            changed = True
+            if network_id is None:
+                request.clear_network_id = True
+            else:
+                request.network_id = network_id
+        if volume_ids is not None:
+            changed = True
+            request.volume_ids.extend(volume_ids)
+            request.set_volume_ids = True
+        if labels is not None:
+            changed = True
+            request.labels.update(labels)
+            request.set_labels = True
+        if not changed:
+            raise ValueError("nothing to update; pass at least one field")
+        resp = await self._client._control("update_sandbox", request, idempotent=False)
+        self._proto = resp.sandbox
+        return self.info
+
+    async def sync_ssh_keys(self) -> SandboxInfo:
+        """Push the organization's SSH keys into the sandbox."""
+        resp = await self._client._control(
+            "sync_ssh_keys", cpb.SyncSshKeysRequest(id=self.id), idempotent=True
+        )
+        self._proto = resp.sandbox
+        return self.info
+
+    async def add_port(
+        self,
+        internal_port: int,
+        *,
+        external_port: int = 0,
+        protocol: str = "tcp",
+        access: str = "org",
+    ) -> SandboxInfo:
+        """Expose a port. ``protocol`` is ``tcp`` or ``udp``; ``access`` is ``org`` or
+        ``public``. A zero ``external_port`` lets the platform choose."""
+        protocols = {"tcp": cpb.INGRESS_PROTOCOL_TCP, "udp": cpb.INGRESS_PROTOCOL_UDP}
+        policies = {
+            "org": cpb.INGRESS_ACCESS_POLICY_ORG,
+            "public": cpb.INGRESS_ACCESS_POLICY_PUBLIC,
+        }
+        if protocol not in protocols or access not in policies:
+            raise ValueError("protocol is tcp or udp; access is org or public")
+        resp = await self._client._control(
+            "add_port",
+            cpb.AddPortRequest(
+                id=self.id,
+                internal_port=internal_port,
+                external_port=external_port,
+                protocol=protocols[protocol],
+                access_policy=policies[access],
+            ),
+            idempotent=False,
+        )
+        self._proto = resp.sandbox
+        return self.info
+
+    async def query_logs(
+        self,
+        query: str = "",
+        *,
+        start: str = "",
+        end: str = "",
+        limit: int = 0,
+        ascending: bool = False,
+        cursor: str = "",
+        histogram_buckets: int = 0,
+    ) -> LogPage:
+        """Search stored logs. ``query`` takes free text, ``"quoted phrases"``, ``-term`` and
+        ``source:``/``stream:``/``level:`` filters. ``start`` and ``end`` are RFC 3339; pass the
+        previous page's ``next_cursor`` as ``cursor`` for the next page."""
+        resp = await self._client._control(
+            "query_logs",
+            cpb.QueryLogsRequest(
+                id=self.id,
+                query=query,
+                start=start,
+                end=end,
+                limit=limit,
+                direction=cpb.LOG_SORT_DIRECTION_ASCENDING
+                if ascending
+                else cpb.LOG_SORT_DIRECTION_DESCENDING,
+                cursor=cursor,
+                histogram_buckets=histogram_buckets,
+            ),
+            idempotent=True,
+        )
+        return LogPage(
+            records=[
+                LogRecord(
+                    r.id, r.timestamp, r.source, r.stream, r.level, r.message, dict(r.attributes)
+                )
+                for r in resp.records
+            ],
+            next_cursor=resp.next_cursor,
+            backend=resp.backend,
+            start=resp.start,
+            end=resp.end,
+            histogram=[{"start": b.start, "counts": dict(b.counts)} for b in resp.histogram],
+            facets={f.name: {v.value: v.count for v in f.values} for f in resp.facets},
+        )
+
+    async def metrics(self, *, start: str = "", end: str = "", step: str = "") -> Any:
+        """Resource metrics as decoded JSON. ``start``/``end`` are RFC 3339; ``step`` a
+        duration such as ``1m``."""
+        resp = await self._client._control(
+            "get_metrics",
+            cpb.GetMetricsRequest(id=self.id, **{"from": start}, to=end, step=step),
+            idempotent=True,
+        )
+        return json.loads(resp.metrics_json) if resp.metrics_json else None
+
+    async def tunnel_access(self, *, ttl_seconds: int = 0) -> TunnelAccess:
+        """A short-lived WebSocket tunnel into the sandbox."""
+        resp = await self._client._control(
+            "create_tunnel_access",
+            cpb.CreateTunnelAccessRequest(id=self.id, ttl_seconds=ttl_seconds),
+            idempotent=False,
+        )
+        return TunnelAccess(resp.ws_url, resp.token, resp.expires_at)
+
+    async def desktop_access(self, display: str = "") -> DesktopAccess:
+        """Credentials for the sandbox desktop. ``display`` defaults to ``d1``."""
+        resp = await self._client._control(
+            "create_desktop_access",
+            cpb.CreateDesktopAccessRequest(id=self.id, display=display),
+            idempotent=False,
+        )
+        return DesktopAccess(
+            resp.token,
+            resp.expires_at,
+            resp.desktop_rpc_url,
+            resp.vnc_url,
+            resp.cdp_url,
+            resp.display,
+        )
+
+    async def open_desktop_fork(
+        self, *, owner_token: str = "", viewport: tuple[int, int] = (0, 0)
+    ) -> DesktopFork:
+        """Open a forked display. Pass the returned ``owner_token`` to ``close_desktop_fork``."""
+        resp = await self._client._control(
+            "open_desktop_fork",
+            cpb.OpenDesktopForkRequest(
+                id=self.id,
+                owner_token=owner_token,
+                viewport_width=viewport[0],
+                viewport_height=viewport[1],
+            ),
+            idempotent=False,
+        )
+        return DesktopFork(
+            resp.token,
+            resp.expires_at,
+            resp.desktop_rpc_url,
+            resp.desktop_session_base_url,
+            resp.scope,
+            resp.owner_token,
+            resp.hint,
+        )
+
+    async def close_desktop_fork(self, display: str, owner_token: str) -> DesktopFork:
+        resp = await self._client._control(
+            "close_desktop_fork",
+            cpb.CloseDesktopForkRequest(id=self.id, display=display, owner_token=owner_token),
+            idempotent=False,
+        )
+        return DesktopFork(
+            resp.token,
+            resp.expires_at,
+            resp.desktop_rpc_url,
+            resp.desktop_session_base_url,
+            resp.scope,
+            resp.owner_token,
+            resp.hint,
+            resp.display,
+        )
+
+    async def logs(self, *, limit: int = 0, service: str = "", source: str = "") -> list[LogEntry]:
+        """Machine log tail. ``source`` is ``boot`` (default), ``memory`` or ``app``."""
+        resp = await self._client._control(
+            "list_logs",
+            cpb.ListLogsRequest(id=self.id, limit=limit, service=service, source=source),
+            idempotent=True,
+        )
+        return [LogEntry(e.timestamp, e.service, e.message) for e in resp.entries]
+
+    async def watch_events(self, *, after_cursor: str = "") -> AsyncIterator[RuntimeEvent]:
+        """Live events from the sandbox, until the stream ends or the caller stops
+        iterating. ``after_cursor`` resumes from a position."""
+        req = evpb.WatchEventsRequest(sandbox_id=self.id, after_cursor=after_cursor)
+        async for resp in self._access.server_stream("events", "watch_events", req):
+            e = resp.event
+            kind = evpb.EventKind.Name(e.kind).removeprefix("EVENT_KIND_").lower()
+            yield RuntimeEvent(
+                kind,
+                e.sandbox_id,
+                e.runtime_id,
+                e.operation_id,
+                e.timestamp_unix_ms,
+                e.trace_id,
+                e.display,
+                e.message,
+                dict(e.attributes),
+            )
+
+    async def events(self, *, limit: int = 0) -> list[SandboxEvent]:
+        resp = await self._client._control(
+            "list_events", cpb.ListEventsRequest(id=self.id, limit=limit), idempotent=True
+        )
+        return [
+            SandboxEvent(e.id, e.type, e.status, e.source, e.timestamp, e.message)
+            for e in resp.events
+        ]
 
     async def clone(self, name: str | None = None, *, wait: bool = True) -> AsyncSandbox:
         """Copy this sandbox (memory and disk) into a new one."""

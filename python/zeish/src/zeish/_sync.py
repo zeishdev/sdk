@@ -91,7 +91,14 @@ class _Proxy:
         return value
 
     def __enter__(self) -> Any:
+        aenter = getattr(self._target, "__aenter__", None)
+        if aenter is not None:
+            self._loop.run(aenter())
         return self
+
+    def __iter__(self) -> Iterator[Any]:
+        # Core objects that are async iterables themselves, such as a terminal's output.
+        return (self._wrap(v) for v in self._loop.iterate(self._target.__aiter__()))
 
     def __exit__(self, *exc: object) -> None:
         aexit = getattr(self._target, "__aexit__", None)

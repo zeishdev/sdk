@@ -101,6 +101,12 @@ class SandboxControlService(Protocol):
     async def get_metrics(self, request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetMetricsRequest, ctx: RequestContext) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetMetricsResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
 
+    async def get_live_metrics(self, request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsRequest, ctx: RequestContext) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+
+    async def list_live_metrics(self, request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsRequest, ctx: RequestContext) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+
 
 class SandboxControlServiceASGIApplication(ConnectASGIApplication[SandboxControlService]):
     def __init__(self, service: SandboxControlService | AsyncGenerator[SandboxControlService], *, interceptors: Iterable[Interceptor]=(), read_max_bytes: int | None = None, compressions: Iterable[Compression] | None = None) -> None:
@@ -386,6 +392,26 @@ class SandboxControlServiceASGIApplication(ConnectASGIApplication[SandboxControl
                         idempotency_level=IdempotencyLevel.UNKNOWN,
                     ),
                     function=svc.get_metrics,
+                ),
+                "/zeish.sandbox.control.v1.SandboxControlService/GetLiveMetrics": Endpoint.unary(
+                    method=MethodInfo(
+                        name="GetLiveMetrics",
+                        service_name="zeish.sandbox.control.v1.SandboxControlService",
+                        input=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsRequest,
+                        output=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=svc.get_live_metrics,
+                ),
+                "/zeish.sandbox.control.v1.SandboxControlService/ListLiveMetrics": Endpoint.unary(
+                    method=MethodInfo(
+                        name="ListLiveMetrics",
+                        service_name="zeish.sandbox.control.v1.SandboxControlService",
+                        input=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsRequest,
+                        output=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=svc.list_live_metrics,
                 ),
             },
             interceptors=interceptors,
@@ -960,6 +986,46 @@ class SandboxControlServiceClient(ConnectClient):
             timeout_ms=timeout_ms,
         )
 
+    async def get_live_metrics(
+        self,
+        request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsResponse:
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="GetLiveMetrics",
+                service_name="zeish.sandbox.control.v1.SandboxControlService",
+                input=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsRequest,
+                output=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    async def list_live_metrics(
+        self,
+        request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsResponse:
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="ListLiveMetrics",
+                service_name="zeish.sandbox.control.v1.SandboxControlService",
+                input=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsRequest,
+                output=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
 
 class SandboxControlServiceSync(Protocol):
     def create_sandbox(self, request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.CreateSandboxRequest, ctx: RequestContext) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.CreateSandboxResponse:
@@ -1017,6 +1083,10 @@ class SandboxControlServiceSync(Protocol):
     def list_events(self, request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListEventsRequest, ctx: RequestContext) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListEventsResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def get_metrics(self, request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetMetricsRequest, ctx: RequestContext) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetMetricsResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+    def get_live_metrics(self, request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsRequest, ctx: RequestContext) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+    def list_live_metrics(self, request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsRequest, ctx: RequestContext) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
 
 
@@ -1303,6 +1373,26 @@ class SandboxControlServiceWSGIApplication(ConnectWSGIApplication):
                         idempotency_level=IdempotencyLevel.UNKNOWN,
                     ),
                     function=service.get_metrics,
+                ),
+                "/zeish.sandbox.control.v1.SandboxControlService/GetLiveMetrics": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="GetLiveMetrics",
+                        service_name="zeish.sandbox.control.v1.SandboxControlService",
+                        input=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsRequest,
+                        output=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=service.get_live_metrics,
+                ),
+                "/zeish.sandbox.control.v1.SandboxControlService/ListLiveMetrics": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="ListLiveMetrics",
+                        service_name="zeish.sandbox.control.v1.SandboxControlService",
+                        input=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsRequest,
+                        output=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=service.list_live_metrics,
                 ),
             },
             interceptors=interceptors,
@@ -1871,6 +1961,46 @@ class SandboxControlServiceClientSync(ConnectClientSync):
                 service_name="zeish.sandbox.control.v1.SandboxControlService",
                 input=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetMetricsRequest,
                 output=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetMetricsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    def get_live_metrics(
+        self,
+        request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="GetLiveMetrics",
+                service_name="zeish.sandbox.control.v1.SandboxControlService",
+                input=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsRequest,
+                output=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.GetLiveMetricsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    def list_live_metrics(
+        self,
+        request: zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="ListLiveMetrics",
+                service_name="zeish.sandbox.control.v1.SandboxControlService",
+                input=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsRequest,
+                output=zeish_dot_sandbox_dot_control_dot_v1_dot_control__pb2.ListLiveMetricsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

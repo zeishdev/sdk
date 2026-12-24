@@ -48,6 +48,12 @@ class LogSortDirection(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     LOG_SORT_DIRECTION_UNSPECIFIED: _ClassVar[LogSortDirection]
     LOG_SORT_DIRECTION_DESCENDING: _ClassVar[LogSortDirection]
     LOG_SORT_DIRECTION_ASCENDING: _ClassVar[LogSortDirection]
+
+class MetricSource(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    METRIC_SOURCE_UNSPECIFIED: _ClassVar[MetricSource]
+    METRIC_SOURCE_GUEST: _ClassVar[MetricSource]
+    METRIC_SOURCE_HOST: _ClassVar[MetricSource]
 SANDBOX_STATE_UNSPECIFIED: SandboxState
 SANDBOX_STATE_CREATING: SandboxState
 SANDBOX_STATE_STARTING: SandboxState
@@ -73,6 +79,9 @@ INGRESS_ACCESS_POLICY_PUBLIC: IngressAccessPolicy
 LOG_SORT_DIRECTION_UNSPECIFIED: LogSortDirection
 LOG_SORT_DIRECTION_DESCENDING: LogSortDirection
 LOG_SORT_DIRECTION_ASCENDING: LogSortDirection
+METRIC_SOURCE_UNSPECIFIED: MetricSource
+METRIC_SOURCE_GUEST: MetricSource
+METRIC_SOURCE_HOST: MetricSource
 
 class IngressExposure(_message.Message):
     __slots__ = ("mode", "protocol", "internal_port", "external_port", "access_policy")
@@ -196,7 +205,7 @@ class SandboxDesktopState(_message.Message):
     def __init__(self, available: _Optional[bool] = ..., primary_display: _Optional[str] = ...) -> None: ...
 
 class Sandbox(_message.Message):
-    __slots__ = ("id", "organization_id", "name", "slug", "endpoint_name", "labels", "status", "desired_status", "status_raw", "desired_status_raw", "template_id", "driver", "region", "cpu_cores", "memory_mb", "ingress", "preview_url", "primary_dns_name", "last_error", "created_by_user_id", "created_at", "updated_at", "deleted_at", "runtime", "runtimes", "volumes", "desktop", "template_version_id", "shape_id", "workload_class", "network_policy_binding", "delete_volumes_on_delete", "admission", "idle_suspend_after_seconds")
+    __slots__ = ("id", "organization_id", "name", "slug", "endpoint_name", "labels", "status", "desired_status", "status_raw", "desired_status_raw", "template_id", "driver", "region", "cpu_cores", "memory_mb", "ingress", "preview_url", "primary_dns_name", "last_error", "created_by_user_id", "created_at", "updated_at", "deleted_at", "runtime", "runtimes", "volumes", "desktop", "template_version_id", "shape_id", "workload_class", "network_policy_binding", "delete_volumes_on_delete", "admission", "idle_suspend_after_seconds", "guest_os")
     class LabelsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -238,6 +247,7 @@ class Sandbox(_message.Message):
     DELETE_VOLUMES_ON_DELETE_FIELD_NUMBER: _ClassVar[int]
     ADMISSION_FIELD_NUMBER: _ClassVar[int]
     IDLE_SUSPEND_AFTER_SECONDS_FIELD_NUMBER: _ClassVar[int]
+    GUEST_OS_FIELD_NUMBER: _ClassVar[int]
     id: str
     organization_id: str
     name: str
@@ -272,7 +282,8 @@ class Sandbox(_message.Message):
     delete_volumes_on_delete: bool
     admission: SandboxAdmission
     idle_suspend_after_seconds: int
-    def __init__(self, id: _Optional[str] = ..., organization_id: _Optional[str] = ..., name: _Optional[str] = ..., slug: _Optional[str] = ..., endpoint_name: _Optional[str] = ..., labels: _Optional[_Mapping[str, str]] = ..., status: _Optional[_Union[SandboxState, str]] = ..., desired_status: _Optional[_Union[SandboxState, str]] = ..., status_raw: _Optional[str] = ..., desired_status_raw: _Optional[str] = ..., template_id: _Optional[str] = ..., driver: _Optional[_Union[SandboxDriver, str]] = ..., region: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., preview_url: _Optional[str] = ..., primary_dns_name: _Optional[str] = ..., last_error: _Optional[str] = ..., created_by_user_id: _Optional[str] = ..., created_at: _Optional[str] = ..., updated_at: _Optional[str] = ..., deleted_at: _Optional[str] = ..., runtime: _Optional[_Union[SandboxRuntime, _Mapping]] = ..., runtimes: _Optional[_Iterable[_Union[SandboxRuntime, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[VolumeRef, _Mapping]]] = ..., desktop: _Optional[_Union[SandboxDesktopState, _Mapping]] = ..., template_version_id: _Optional[str] = ..., shape_id: _Optional[str] = ..., workload_class: _Optional[_Union[_policy_pb2.WorkloadClass, str]] = ..., network_policy_binding: _Optional[_Union[_policy_pb2.NetworkPolicyBinding, _Mapping]] = ..., delete_volumes_on_delete: _Optional[bool] = ..., admission: _Optional[_Union[SandboxAdmission, _Mapping]] = ..., idle_suspend_after_seconds: _Optional[int] = ...) -> None: ...
+    guest_os: str
+    def __init__(self, id: _Optional[str] = ..., organization_id: _Optional[str] = ..., name: _Optional[str] = ..., slug: _Optional[str] = ..., endpoint_name: _Optional[str] = ..., labels: _Optional[_Mapping[str, str]] = ..., status: _Optional[_Union[SandboxState, str]] = ..., desired_status: _Optional[_Union[SandboxState, str]] = ..., status_raw: _Optional[str] = ..., desired_status_raw: _Optional[str] = ..., template_id: _Optional[str] = ..., driver: _Optional[_Union[SandboxDriver, str]] = ..., region: _Optional[str] = ..., cpu_cores: _Optional[int] = ..., memory_mb: _Optional[int] = ..., ingress: _Optional[_Iterable[_Union[IngressExposure, _Mapping]]] = ..., preview_url: _Optional[str] = ..., primary_dns_name: _Optional[str] = ..., last_error: _Optional[str] = ..., created_by_user_id: _Optional[str] = ..., created_at: _Optional[str] = ..., updated_at: _Optional[str] = ..., deleted_at: _Optional[str] = ..., runtime: _Optional[_Union[SandboxRuntime, _Mapping]] = ..., runtimes: _Optional[_Iterable[_Union[SandboxRuntime, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[VolumeRef, _Mapping]]] = ..., desktop: _Optional[_Union[SandboxDesktopState, _Mapping]] = ..., template_version_id: _Optional[str] = ..., shape_id: _Optional[str] = ..., workload_class: _Optional[_Union[_policy_pb2.WorkloadClass, str]] = ..., network_policy_binding: _Optional[_Union[_policy_pb2.NetworkPolicyBinding, _Mapping]] = ..., delete_volumes_on_delete: _Optional[bool] = ..., admission: _Optional[_Union[SandboxAdmission, _Mapping]] = ..., idle_suspend_after_seconds: _Optional[int] = ..., guest_os: _Optional[str] = ...) -> None: ...
 
 class SecretReference(_message.Message):
     __slots__ = ("secret_id", "target", "target_name")
@@ -1006,3 +1017,71 @@ class GetMetricsResponse(_message.Message):
     METRICS_JSON_FIELD_NUMBER: _ClassVar[int]
     metrics_json: str
     def __init__(self, metrics_json: _Optional[str] = ...) -> None: ...
+
+class GetLiveMetricsRequest(_message.Message):
+    __slots__ = ("id",)
+    ID_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    def __init__(self, id: _Optional[str] = ...) -> None: ...
+
+class GetLiveMetricsResponse(_message.Message):
+    __slots__ = ("metrics",)
+    METRICS_FIELD_NUMBER: _ClassVar[int]
+    metrics: LiveMetrics
+    def __init__(self, metrics: _Optional[_Union[LiveMetrics, _Mapping]] = ...) -> None: ...
+
+class ListLiveMetricsRequest(_message.Message):
+    __slots__ = ("ids",)
+    IDS_FIELD_NUMBER: _ClassVar[int]
+    ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, ids: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class ListLiveMetricsResponse(_message.Message):
+    __slots__ = ("items",)
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    items: _containers.RepeatedCompositeFieldContainer[SandboxLiveMetrics]
+    def __init__(self, items: _Optional[_Iterable[_Union[SandboxLiveMetrics, _Mapping]]] = ...) -> None: ...
+
+class SandboxLiveMetrics(_message.Message):
+    __slots__ = ("id", "metrics")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    METRICS_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    metrics: LiveMetrics
+    def __init__(self, id: _Optional[str] = ..., metrics: _Optional[_Union[LiveMetrics, _Mapping]] = ...) -> None: ...
+
+class LiveMetrics(_message.Message):
+    __slots__ = ("running", "sampled_at", "cpu", "memory", "disk", "workspace")
+    RUNNING_FIELD_NUMBER: _ClassVar[int]
+    SAMPLED_AT_FIELD_NUMBER: _ClassVar[int]
+    CPU_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_FIELD_NUMBER: _ClassVar[int]
+    DISK_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_FIELD_NUMBER: _ClassVar[int]
+    running: bool
+    sampled_at: str
+    cpu: LiveCpu
+    memory: LiveResource
+    disk: LiveResource
+    workspace: LiveResource
+    def __init__(self, running: _Optional[bool] = ..., sampled_at: _Optional[str] = ..., cpu: _Optional[_Union[LiveCpu, _Mapping]] = ..., memory: _Optional[_Union[LiveResource, _Mapping]] = ..., disk: _Optional[_Union[LiveResource, _Mapping]] = ..., workspace: _Optional[_Union[LiveResource, _Mapping]] = ...) -> None: ...
+
+class LiveCpu(_message.Message):
+    __slots__ = ("usage_usec", "cpus", "counter_id")
+    USAGE_USEC_FIELD_NUMBER: _ClassVar[int]
+    CPUS_FIELD_NUMBER: _ClassVar[int]
+    COUNTER_ID_FIELD_NUMBER: _ClassVar[int]
+    usage_usec: int
+    cpus: float
+    counter_id: str
+    def __init__(self, usage_usec: _Optional[int] = ..., cpus: _Optional[float] = ..., counter_id: _Optional[str] = ...) -> None: ...
+
+class LiveResource(_message.Message):
+    __slots__ = ("used_bytes", "total_bytes", "source")
+    USED_BYTES_FIELD_NUMBER: _ClassVar[int]
+    TOTAL_BYTES_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    used_bytes: int
+    total_bytes: int
+    source: MetricSource
+    def __init__(self, used_bytes: _Optional[int] = ..., total_bytes: _Optional[int] = ..., source: _Optional[_Union[MetricSource, str]] = ...) -> None: ...

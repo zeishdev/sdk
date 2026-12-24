@@ -21,13 +21,36 @@ from typing import Any
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from google.protobuf.json_format import ParseDict
+from google.protobuf.message import Message
+from google.protobuf.struct_pb2 import Value
+from zeish.cloud.control.v1 import audit_pb2 as aupb
+from zeish.cloud.control.v1 import auth_pb2 as apb2
+from zeish.cloud.control.v1 import billing_pb2 as bpb
+from zeish.cloud.control.v1 import files_pb2 as fpb
 from zeish.cloud.control.v1 import internet_policy_pb2 as ipb
+from zeish.cloud.control.v1 import limits_pb2 as lpb
+from zeish.cloud.control.v1 import organizations_pb2 as opb
+from zeish.cloud.control.v1 import programmatic_access_pb2 as apb
+from zeish.cloud.control.v1 import resources_pb2 as rpb
+from zeish.cloud.control.v1 import secrets_pb2 as spb
+from zeish.cloud.control.v1 import ssh_keys_pb2 as kpb
+from zeish.cloud.control.v1 import support_pb2 as suppb
 from zeish.cloud.control.v1 import templates_pb2 as tpb
+from zeish.cloud.control.v1 import usage_pb2 as upb
+from zeish.cloud.control.v1 import users_pb2 as uspb
+from zeish.desktop.v1 import desktop_pb2 as dkpb
+from zeish.events.v1 import events_pb2 as evpb
 from zeish.sandbox.control.v1 import control_pb2 as cpb
 from zeish.sandbox.data.v1 import data_pb2 as dpb
 from zeish.sandbox.exec.v1 import exec_pb2 as epb
 
 RUNNING = cpb.SANDBOX_STATE_RUNNING
+
+
+# bsdtar where there is one, since a guest that is not Linux has that. On macOS it would
+# add ``._`` files without COPYFILE_DISABLE.
+_OTHER_SYSTEM_PROGRAMS = {"tar": shutil.which("bsdtar") or "tar"}
 
 
 class Faults:
@@ -134,6 +157,23 @@ class FakeControl:
             sandbox_rpc_url=f"fake://{sb.id}", token=token, expires_at=_now(self._b.token_ttl)
         )
 
+    async def create_desktop_access(self, req, *, headers=None, timeout_ms=None):
+        self._auth("create_desktop_access", headers)
+        self._b.cloud_calls.append(("create_desktop_access", req))
+        scripted = self._b.cloud_replies.get("create_desktop_access")
+        if scripted is not None:
+            return scripted
+        # The desktop surface has its own credential, separate from the sandbox grant.
+        sb = self._get(req.id)
+        token = f"desk-{uuid.uuid4().hex[:8]}"
+        self._b.desktop_tokens[sb.id] = token
+        return cpb.CreateDesktopAccessResponse(
+            token=token,
+            expires_at=_now(self._b.token_ttl),
+            desktop_rpc_url=f"fake://{sb.id}",
+            display=req.display or "d1",
+        )
+
     async def create_snapshot(self, req, *, headers=None, timeout_ms=None):
         self._auth("create_snapshot", headers)
         self._get(req.id)
@@ -160,6 +200,44 @@ class FakeControl:
         ]
         return cpb.DeleteSnapshotResponse()
 
+    async def kill_sandbox(self, req, *, headers=None, timeout_ms=None):
+        self._auth("kill_sandbox", headers)
+        sb = self._get(req.id)
+        sb.status = cpb.SANDBOX_STATE_STOPPED
+        return cpb.KillSandboxResponse(sandbox=sb)
+
+    async def get_terminal_url(self, req, *, headers=None, timeout_ms=None):
+        self._auth("get_terminal_url", headers)
+        return cpb.GetTerminalUrlResponse(url=f"https://term.fake/{self._get(req.id).id}")
+
+    async def create_preview_code(self, req, *, headers=None, timeout_ms=None):
+        self._auth("create_preview_code", headers)
+        sb = self._get(req.id)
+        return cpb.CreatePreviewCodeResponse(
+            url=f"https://{req.port}-{sb.id}.fake{req.path}", code="code-1", expires_at=_now(60)
+        )
+
+    async def share_port(self, req, *, headers=None, timeout_ms=None):
+        self._auth("share_port", headers)
+        return cpb.SharePortResponse(sandbox=self._get(req.id))
+
+    async def list_logs(self, req, *, headers=None, timeout_ms=None):
+        self._auth("list_logs", headers)
+        self._get(req.id)
+        return cpb.ListLogsResponse(
+            entries=[cpb.LogEntry(timestamp=_now(), service=req.service or "boot", message="up")]
+        )
+
+    def __getattr__(self, method: str):
+        # Methods without a behaviour here are recorded and answered from
+        # ``backend.cloud_replies``.
+        return getattr(FakeService(self._b, cpb.UpdateSandboxResponse), method)
+
+    async def list_events(self, req, *, headers=None, timeout_ms=None):
+        self._auth("list_events", headers)
+        self._get(req.id)
+        return cpb.ListEventsResponse(events=[cpb.SandboxEvent(id="e1", type="state")])
+
 
 class FakeTemplates:
     def __init__(self, backend: FakeBackend) -> None:
@@ -172,6 +250,10 @@ class FakeTemplates:
     async def list_templates(self, req, *, headers=None, timeout_ms=None):
         return tpb.ListTemplatesResponse(templates=[tpb.Template(id="tmpl-fake", name="fake")])
 
+    def __getattr__(self, method: str):
+        # Writes and versions are recorded and answered from ``backend.cloud_replies``.
+        return getattr(FakeService(self._b, tpb.CreateTemplateResponse), method)
+
 
 class FakePolicies:
     def __init__(self, backend: FakeBackend) -> None:
@@ -183,6 +265,37 @@ class FakePolicies:
         self._b.faults.check("update_sandbox_policy")
         self._b.policy_rules[req.sandbox_id] = req.json
         return ipb.InternetPolicyResponse()
+
+    def __getattr__(self, method: str):
+        # Other layers are recorded and answered from ``backend.cloud_replies``.
+        return getattr(FakeService(self._b, ipb.InternetPolicyResponse), method)
+
+
+class FakeService:
+    """Any unary RPC of a cloud service: records the request, returns the scripted reply.
+
+    ``backend.replies[method]`` is a response message, or plain JSON for services whose
+    response is a single ``json`` Value. Unscripted methods return an empty response.
+    """
+
+    def __init__(self, backend: FakeBackend, response: type[Message]) -> None:
+        self._b = backend
+        self._response = response
+
+    def __getattr__(self, method: str):
+        async def call(req: Message, *, headers=None, timeout_ms=None):
+            self._b.faults.check(method)
+            if dict(headers or {}).get("x-api-key") != self._b.api_key:
+                raise ConnectError(Code.UNAUTHENTICATED, "bad api key")
+            self._b.cloud_calls.append((method, req))
+            reply = self._b.cloud_replies.get(method)
+            if isinstance(reply, Message):
+                return reply
+            if reply is None:
+                return self._response()
+            return self._response(json=ParseDict(reply, Value()))
+
+        return call
 
 
 # -- sandboxd --------------------------------------------------------------------------------
@@ -200,6 +313,7 @@ class _Execution:
         self.ended_ms = 0
         self.changed = asyncio.Condition()
         self.proc: asyncio.subprocess.Process | None = None
+        self.stdin_bytes = 0
 
     def proto(self) -> epb.Execution:
         return epb.Execution(
@@ -238,10 +352,25 @@ class FakeExec:
         if dict(headers or {}).get("authorization") != f"Bearer {self._b.tokens.get(self._sid)}":
             raise ConnectError(Code.UNAUTHENTICATED, "data-plane token rejected")
 
+    async def open_terminal(self, requests, *, headers=None, timeout_ms=None):
+        """A scripted PTY: echoes stdin back upper-cased and exits 7 on ``exit``."""
+        self._auth("open_terminal", headers)
+        async for req in requests:
+            self._b.cloud_calls.append(("open_terminal", req))
+            kind = req.WhichOneof("payload")
+            if kind == "stdin":
+                if req.stdin.strip() == b"exit":
+                    yield epb.OpenTerminalResponse(exited=epb.RunExited(exit_code=7))
+                    return
+                yield epb.OpenTerminalResponse(data=req.stdin.upper())
+
     async def _spawn(self, spec: epb.CommandSpec, keep_stdin: bool) -> _Execution:
         x = _Execution(uuid.uuid4().hex[:12], spec)
         self._b.executions[x.id] = x
         argv = ["/bin/sh", "-c", spec.shell] if spec.shell else list(spec.argv)
+        if not spec.shell and self._b.sandboxes[self._sid].guest_os != "linux":
+            # Linux programs do not exist there.
+            argv[0] = _OTHER_SYSTEM_PROGRAMS.get(argv[0], f"missing-{argv[0]}")
         cwd = self._b.workspace(self._sid)
         if spec.working_dir:
             cwd = (
@@ -253,7 +382,7 @@ class FakeExec:
             x.proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=cwd,
-                env={**os.environ, **dict(spec.env)},
+                env={**os.environ, "COPYFILE_DISABLE": "1", **dict(spec.env)},
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -394,12 +523,32 @@ class FakeExec:
         self._auth("send_input", headers)
         x = self._exec(req.execution_id)
         assert x.proc is not None and x.proc.stdin is not None
+        if x.state != epb.EXECUTION_STATE_RUNNING:
+            # sandboxd answers this when the command ends during the call.
+            if self._b.ends_during_send:
+                raise ConnectError(Code.UNAVAILABLE, "execution is not reading stdin")
+            raise ConnectError(Code.FAILED_PRECONDITION, "execution is not running")
+        # Like sandboxd: take what fits into the pipe, and close only after all of it.
+        taken = 0
         if req.data:
-            x.proc.stdin.write(req.data)
-            await x.proc.stdin.drain()
-        if req.close_stdin:
+            pipe = x.proc.stdin.get_extra_info("pipe")
+            # asyncio closes the pipe just before the command counts as ended.
+            if pipe.closed:
+                raise ConnectError(Code.FAILED_PRECONDITION, "execution stdin is closed")
+            try:
+                taken = os.write(pipe.fileno(), req.data)
+            except BlockingIOError:
+                raise ConnectError(
+                    Code.RESOURCE_EXHAUSTED, "execution stdin pipe is full"
+                ) from None
+            except BrokenPipeError:
+                raise ConnectError(Code.FAILED_PRECONDITION, "execution stdin is closed") from None
+        x.stdin_bytes += taken
+        if taken < len(req.data) and self._b.aborts_short_writes:
+            raise ConnectError(Code.ABORTED, "only a part of the input was written")
+        if req.close_stdin and taken == len(req.data):
             x.proc.stdin.close()
-        return epb.SendInputResponse(stdin_bytes=len(req.data))
+        return epb.SendInputResponse(stdin_bytes=x.stdin_bytes)
 
     async def signal(self, req, *, headers=None, timeout_ms=None):
         self._auth("signal", headers)
@@ -417,6 +566,16 @@ class FakeData:
         self._b = backend
         self._root = backend.workspace(sandbox_id)
         self._exec = FakeExec(backend, sandbox_id)
+
+    def __getattr__(self, method: str):
+        # Methods without a behaviour here are recorded and answered from
+        # ``backend.cloud_replies`` (a response message).
+        async def call(req, *, headers=None, timeout_ms=None):
+            self._b.faults.check(f"data.{method}")
+            self._b.cloud_calls.append((method, req))
+            return self._b.cloud_replies[method]
+
+        return call
 
     def _path(self, rel: str) -> Path:
         p = (self._root / rel.lstrip("/")).resolve()
@@ -453,13 +612,18 @@ class FakeData:
         self._exec._auth("write_file_stream", headers)
         p: Path | None = None
         buf = bytearray()
+        append = False
         async for chunk in requests:
-            p = self._path(chunk.path)
+            p, append = self._path(chunk.path), chunk.append
             buf += chunk.data
         assert p is not None
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(bytes(buf))
-        return dpb.WriteFileStreamResponse(metadata=self._meta(p))
+        with p.open("ab" if append else "wb") as file:
+            file.write(buf[: self._b.write_cap])
+        meta = self._meta(p)
+        if self._b.hides_writes:
+            p.unlink()
+        return dpb.WriteFileStreamResponse(metadata=meta)
 
     async def list_directory(self, req, *, headers=None, timeout_ms=None):
         self._exec._auth("list_directory", headers)
@@ -486,10 +650,55 @@ class FakeData:
         return dpb.RemovePathResponse(removed=True)
 
 
+class FakeEvents:
+    """``events.v1``: streams the events scripted in ``backend.cloud_replies["watch_events"]``."""
+
+    def __init__(self, backend: FakeBackend, sandbox_id: str) -> None:
+        self._b = backend
+        self._sid = sandbox_id
+
+    async def watch_events(self, req, *, headers=None, timeout_ms=None):
+        self._b.faults.check("events.watch_events")
+        if dict(headers or {}).get("authorization") != f"Bearer {self._b.tokens.get(self._sid)}":
+            raise ConnectError(Code.UNAUTHENTICATED, "data-plane token rejected")
+        self._b.cloud_calls.append(("watch_events", req))
+        for event in self._b.cloud_replies.get("watch_events", []):
+            yield evpb.WatchEventsResponse(event=event)
+
+
+class FakeDesktop:
+    """``desktop.v1``: records each request and returns the response message scripted in
+    ``backend.cloud_replies[method]`` (an empty response when unscripted)."""
+
+    def __init__(self, backend: FakeBackend, sandbox_id: str) -> None:
+        self._b = backend
+        self._sid = sandbox_id
+
+    def __getattr__(self, method: str):
+        async def call(req, *, headers=None, timeout_ms=None):
+            self._b.faults.check(f"desktop.{method}")
+            sent = dict(headers or {})
+            if sent.get("authorization") != f"Bearer {self._b.desktop_tokens.get(self._sid)}":
+                raise ConnectError(Code.UNAUTHENTICATED, "desktop token rejected")
+            owner = self._b.display_owners.get(getattr(req, "display", ""))
+            if owner is not None and sent.get("x-zeish-window-owner") != owner:
+                raise ConnectError(Code.PERMISSION_DENIED, "display is owned by another session")
+            self._b.cloud_calls.append((method, req))
+            reply = self._b.cloud_replies.get(method)
+            if reply is None:
+                name = "".join(w.title() for w in method.split("_"))
+                return getattr(dkpb, f"{name}Response")()
+            return reply
+
+        return call
+
+
 class _Plane:
     def __init__(self, backend: FakeBackend, sandbox_id: str) -> None:
         self.exec = FakeExec(backend, sandbox_id)
         self.data = FakeData(backend, sandbox_id)
+        self.events = FakeEvents(backend, sandbox_id)
+        self.desktop = FakeDesktop(backend, sandbox_id)
 
 
 class FakeBackend:
@@ -505,9 +714,15 @@ class FakeBackend:
         self.policy_rules: dict[str, str] = {}
         self.replies: dict[str, cpb.CreateSandboxResponse] = {}
         self.tokens: dict[str, str] = {}
+        self.desktop_tokens: dict[str, str] = {}
+        self.display_owners: dict[str, str] = {}  # display -> required x-zeish-window-owner
         self.executions: dict[str, _Execution] = {}
         self._polls: dict[str, int] = defaultdict(int)
         self.run_cap: int | None = 8 << 20
+        self.ends_during_send = False
+        self.aborts_short_writes = False
+        self.hides_writes = False  # as when a volume is mounted over the file
+        self.write_cap: int | None = None  # bytes kept of each file write
         self.drop_stream_after: int | None = None
         self._tmp = Path(tempfile.mkdtemp(prefix="zeish-fake-"))
         self.root = self._tmp / "root"
@@ -515,12 +730,28 @@ class FakeBackend:
         self.control = FakeControl(self)
         self.templates = FakeTemplates(self)
         self.policies = FakePolicies(self)
+        self.cloud_calls: list[tuple[str, Message]] = []
+        self.cloud_replies: dict[str, Any] = {}
+        self.secrets = FakeService(self, spb.SecretsResponse)
+        self.ssh_keys = FakeService(self, kpb.SshKeysResponse)
+        self.access = FakeService(self, apb.ProgrammaticAccessResponse)
+        self.resources = FakeService(self, rpb.CreateNetworkResponse)
+        self.files = FakeService(self, fpb.FilesResponse)
+        self.organizations = FakeService(self, opb.OrganizationsResponse)
+        self.usage = FakeService(self, upb.UsageResponse)
+        self.billing = FakeService(self, bpb.BillingResponse)
+        self.limits = FakeService(self, lpb.UpdateOrganizationLimitsResponse)
+        self.audit = FakeService(self, aupb.AuditResponse)
+        self.users = FakeService(self, uspb.UsersResponse)
+        self.support = FakeService(self, suppb.SupportResponse)
+        self.auth = FakeService(self, apb2.AuthResponse)
 
     def new_sandbox(self, name: str, template_id: str, labels: dict[str, str]) -> cpb.Sandbox:
         sb = cpb.Sandbox(
             id=f"sbx-{uuid.uuid4().hex[:8]}",
             name=name,
             template_id=template_id,
+            guest_os="other" if template_id == "other-system" else "linux",
             labels=labels,
             status=cpb.SANDBOX_STATE_CREATING,
             created_at=_now(),

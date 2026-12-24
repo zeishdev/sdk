@@ -1,13 +1,13 @@
 [project]
 name = "harbor-zeish"
-version = "0.1.0"
+version = "0.2.0"
 description = "Harbor environment provider for Zeish microVM sandboxes"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
-  "zeish>=0.1,<0.2",
+  "zeish>=0.2,<0.3",
   "harbor>=0.27,<0.28",
 ]
 

@@ -30,7 +30,10 @@ await sandbox.files.download("/var/log/app", "./logs")
 ```
 
 Uploading a directory copies its contents into the target. The sandbox image
-needs a shell and `tar`; downloads also need `mktemp`, `dd` and `base64`.
+needs a shell and `tar`; downloads also need `mktemp`, `dd` and `base64`. An upload
+keeps an archive in `/workspace` until it is unpacked, so it needs twice the space for a
+short time. Where that is not possible, it sends the archive through `stdin`, which is
+slower.
 
 ## Next
 

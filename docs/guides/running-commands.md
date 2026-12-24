@@ -20,7 +20,9 @@ A string runs through `/bin/sh -c`. A list runs the program directly:
 await sandbox.exec.run(["python3", "-c", "print('hi')"])
 ```
 
-Commands run as root unless you pass `user=`.
+Commands run as root unless you pass `user=`. Pass `stdin=` (bytes) to feed standard
+input. A command may end without reading all of it, but one that closes its standard
+input early and keeps running can raise an error.
 
 ## Stream output
 

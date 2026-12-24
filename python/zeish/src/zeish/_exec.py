@@ -7,13 +7,14 @@ from the last byte seen on each stream, so callers see every byte exactly once.
 
 from __future__ import annotations
 
+import asyncio
 import shlex
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
-from zeish._errors import UnavailableError, ZeishError
+from zeish._errors import InvalidRequestError, RateLimitedError, UnavailableError, ZeishError
 from zeish.sandbox.exec.v1 import exec_pb2 as pb
 
 if TYPE_CHECKING:
@@ -186,12 +187,121 @@ def result_from_execution(x: pb.Execution) -> ExecResult:
     )
 
 
+class AsyncTerminal:
+    """An interactive PTY (``sandbox.exec.terminal``).
+
+    Iterate for the raw output; ``write`` sends keystrokes. After the output ends
+    ``exit_code`` is the process's exit status (``None`` if the stream closed without one).
+
+    >>> async with sandbox.exec.terminal("bash", cols=100, rows=30) as term:
+    ...     await term.write("echo hi\\nexit\\n")
+    ...     async for chunk in term:
+    ...         print(chunk.decode(), end="")
+    """
+
+    def __init__(self, access: _DataAccess, spec: pb.CommandSpec, size: tuple[int, int]) -> None:
+        self._access = access
+        self._queue: asyncio.Queue[pb.OpenTerminalRequest | None] = asyncio.Queue()
+        self._queue.put_nowait(pb.OpenTerminalRequest(open=spec))
+        if size != (0, 0):
+            self._queue.put_nowait(
+                pb.OpenTerminalRequest(resize=pb.TerminalSize(cols=size[0], rows=size[1]))
+            )
+        # The stream is read by a task of its own, so ``close`` can cancel a receive that is
+        # waiting on an idle shell; closing a generator that is mid-receive would raise.
+        self._pump: asyncio.Task[None] | None = None
+        # Bounded, so a fast command applies backpressure to the stream instead of growing
+        # memory while nobody reads.
+        self._responses: asyncio.Queue[pb.OpenTerminalResponse | BaseException | None] = (
+            asyncio.Queue(maxsize=64)
+        )
+        self.exit_code: int | None = None
+
+    async def _requests(self) -> AsyncIterator[pb.OpenTerminalRequest]:
+        while (item := await self._queue.get()) is not None:
+            yield item
+
+    async def _read(self) -> None:
+        stream = self._access.bidi_stream("exec", "open_terminal", self._requests())
+        try:
+            async for resp in stream:
+                await self._responses.put(resp)
+        except asyncio.CancelledError:
+            # ``close`` signals the end of output itself.
+            raise
+        except Exception as error:
+            await self._responses.put(error)
+        await self._responses.put(None)
+
+    async def __aenter__(self) -> AsyncTerminal:
+        self._pump = asyncio.create_task(self._read())
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
+
+    async def write(self, data: bytes | str) -> None:
+        """Send keystrokes."""
+        payload = data.encode() if isinstance(data, str) else data
+        await self._queue.put(pb.OpenTerminalRequest(stdin=payload))
+
+    async def resize(self, cols: int, rows: int) -> None:
+        await self._queue.put(pb.OpenTerminalRequest(resize=pb.TerminalSize(cols=cols, rows=rows)))
+
+    async def close(self) -> None:
+        """End the input side and release the stream."""
+        await self._queue.put(None)
+        if self._pump is not None:
+            self._pump.cancel()
+            await asyncio.gather(self._pump, return_exceptions=True)
+            # The pump is gone, possibly before it ever ran: drop what is buffered and wake
+            # any reader with the end-of-output marker.
+            while not self._responses.empty():
+                self._responses.get_nowait()
+            self._responses.put_nowait(None)
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return self._output()
+
+    async def _output(self) -> AsyncIterator[bytes]:
+        if self._pump is None:
+            raise ZeishError("use the terminal inside `async with`")
+        while (resp := await self._responses.get()) is not None:
+            if isinstance(resp, BaseException):
+                raise resp
+            kind = resp.WhichOneof("payload")
+            if kind == "data":
+                yield resp.data
+            elif kind == "exited":
+                self.exit_code = resp.exited.exit_code
+                return
+
+
 class AsyncExec:
     """``sandbox.exec``."""
 
     def __init__(self, access: _DataAccess, defaults: ExecDefaults) -> None:
         self._access = access
         self.defaults = defaults
+
+    def terminal(
+        self,
+        cmd: Command | None = None,
+        *,
+        cols: int = 0,
+        rows: int = 0,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        user: str | int | None = None,
+    ) -> AsyncTerminal:
+        """Open an interactive PTY running ``cmd`` (default: a shell). Use it with
+        ``async with``. A zero ``cols``/``rows`` leaves the size to the server."""
+        if cmd is None:
+            # Without a command, the sandbox starts the shell of its own system.
+            cmd = "/bin/sh" if self._access.is_linux else ()
+        return AsyncTerminal(
+            self._access, self._spec(cmd, cwd, env, None, None, user), (cols, rows)
+        )
 
     def _spec(
         self,
@@ -204,13 +314,16 @@ class AsyncExec:
         label: str = "",
     ) -> pb.CommandSpec:
         d = self.defaults
+        user = user if user is not None else d.user
+        if user is not None:
+            self._access.require_linux("running a command as another user is")
         return command_spec(
             cmd,
             cwd=cwd if cwd is not None else d.cwd,
             env={**d.env, **(env or {})},
             timeout=timeout,
             stdin=stdin,
-            user=user if user is not None else d.user,
+            user=user,
             label=label,
         )
 
@@ -304,9 +417,14 @@ class AsyncExec:
         )
         execution = AsyncExecution(self._access, resp.execution.execution_id)
         if stdin is not None:
-            for offset in range(0, len(stdin), 1 << 20):
-                await execution.send_input(stdin[offset : offset + (1 << 20)])
-            await execution.close_stdin()
+            try:
+                await execution.send_input(stdin, close=True)
+            except (InvalidRequestError, UnavailableError) as err:
+                # Like ``subprocess``: a command may end, or close its stdin, without
+                # reading everything. While it ends, the sandbox may say "unavailable".
+                closed = err.code == "failed_precondition"
+                if not closed and (await execution.status()).state == "running":
+                    raise
         return execution
 
     async def list(self, *, running_only: bool = False, label: str = "") -> list[ExecResult]:
@@ -316,12 +434,20 @@ class AsyncExec:
         return [result_from_execution(x) for x in resp.executions]
 
 
+# A command's stdin is a pipe that usually holds 64 KiB, and the sandbox takes only what fits.
+_STDIN_MIN = 64 << 10
+_STDIN_MAX = 1 << 20
+# How long a command may leave its stdin full before sending fails.
+_STDIN_STALL = 300.0
+
+
 class AsyncExecution:
     """Handle to a detached execution."""
 
     def __init__(self, access: _DataAccess, execution_id: str) -> None:
         self._access = access
         self.id = execution_id
+        self._stdin_lock = asyncio.Lock()
 
     async def status(self) -> ExecResult:
         resp = await self._access.unary(
@@ -354,6 +480,47 @@ class AsyncExecution:
         return _attach(self._access, self.id, {"stdout": from_offset, "stderr": from_offset})
 
     async def send_input(self, data: bytes, *, close: bool = False) -> int:
+        """Send all of ``data`` to the command, and wait while it is not reading.
+
+        Returns the bytes its stdin has taken so far. Raises if the command takes nothing
+        for five minutes, or ends before it has everything.
+        """
+        async with self._stdin_lock:
+            if not data:
+                return await self._send_input(b"", close)
+            total = start = await self._send_input(b"", False)
+            size, pause = _STDIN_MIN, 0.01
+            progress = time.monotonic()
+            while (sent := total - start) < len(data):
+                piece = data[sent : sent + size]
+                try:
+                    now = await self._send_input(piece, close and sent + len(piece) == len(data))
+                except RateLimitedError:  # The pipe is full.
+                    now = total
+                except ZeishError as err:
+                    if err.code != "aborted":
+                        raise
+                    # Only a part was written before the sandbox stopped waiting.
+                    now = await self._send_input(b"", False)
+                if not total <= now <= total + len(piece):
+                    raise ZeishError(
+                        f"stdin took {now - total} bytes of {len(piece)}; "
+                        "is something else writing to this command?"
+                    )
+                if now > total:
+                    # Sending again what did not fit is wasted, so follow what is taken.
+                    size = min(size * 2, _STDIN_MAX) if now - total == size else _STDIN_MIN
+                    total, pause, progress = now, 0.01, time.monotonic()
+                    continue
+                if time.monotonic() - progress > _STDIN_STALL:
+                    raise UnavailableError(
+                        f"the command stopped reading its stdin after {sent} of {len(data)} bytes"
+                    )
+                await asyncio.sleep(pause)
+                pause = min(pause * 2, 0.5)
+            return total
+
+    async def _send_input(self, data: bytes, close: bool) -> int:
         resp = await self._access.unary(
             "exec",
             "send_input",

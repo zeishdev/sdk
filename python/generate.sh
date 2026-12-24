@@ -24,11 +24,27 @@ PATHS=(
   zeish/sandbox/exec
   zeish/sandbox/data
   zeish/sandbox/session # imported by control, exec and data
+  zeish/desktop         # DesktopService, served on the data plane
+  zeish/events          # EventService, served on the data plane
   zeish/sandbox/policy  # imported by control
+  zeish/cloud/control/v1/app.proto
+  zeish/cloud/control/v1/audit.proto
+  zeish/cloud/control/v1/auth.proto
+  zeish/cloud/control/v1/billing.proto
+  zeish/cloud/control/v1/files.proto
   zeish/cloud/control/v1/internet_policy.proto
+  zeish/cloud/control/v1/limits.proto
+  zeish/cloud/control/v1/organizations.proto
+  zeish/cloud/control/v1/programmatic_access.proto
+  zeish/cloud/control/v1/resources.proto
+  zeish/cloud/control/v1/secrets.proto
+  zeish/cloud/control/v1/ssh_keys.proto
+  zeish/cloud/control/v1/support.proto
   zeish/cloud/control/v1/templates.proto
+  zeish/cloud/control/v1/usage.proto
+  zeish/cloud/control/v1/users.proto
 )
-GENERATED_DIRS=(zeish/sandbox zeish/cloud)
+GENERATED_DIRS=(zeish/sandbox zeish/cloud zeish/events zeish/desktop)
 
 command -v buf >/dev/null || { echo "buf not found on PATH" >&2; exit 1; }
 
