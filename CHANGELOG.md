@@ -13,11 +13,19 @@
 
 ### Changed
 
+- Creating a sandbox and `wait_ready` / `waitReady` return sooner. The server answers as soon
+  as the sandbox runs, and the SDK no longer runs a command of its own to test it. A sandbox is
+  ready when its agent answers.
 - `sandbox.update` keeps the machine. A new template, cpu, memory or network needs a new
   machine, which loses everything outside attached volumes, so it is refused unless
   `allow_machine_replacement` / `allowMachineReplacement` is set.
 - `sync_ssh_keys` / `syncSshKeys` adds the keys to the running sandbox instead of replacing its
   machine. It removes only keys that were deleted from an account in the organization.
+
+### Fixed
+
+- `wait_ready` / `waitReady` fails at once, with the reason, when a stopped sandbox could not
+  start again. Before, it waited until its timeout.
 
 ## 0.3.0
 

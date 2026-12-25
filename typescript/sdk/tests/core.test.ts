@@ -24,8 +24,9 @@ import {
   ReadyTimeoutError,
   SnapshotSource,
   UnavailableError,
-  Zeish,
   ZeishError,
+  Zeish,
+  type ExecResult,
 } from '../src/index.js';
 import { resolveOptions } from '../src/config.js';
 import { commandSpec } from '../src/exec.js';
@@ -200,6 +201,15 @@ describe('readiness', () => {
     await expect(sb.waitReady()).rejects.toBeInstanceOf(InvalidRequestError);
   });
 
+  test('gives the reason of a refused start', async () => {
+    const sb = await client.sandboxes.create({ template: 'tmpl-fake', wait: false });
+    const record = fake.sandboxes.get(sb.id)!;
+    record.status = 8; // STOPPED
+    record.lastError = 'insufficient memory';
+    await sb.refresh();
+    await expect(sb.waitReady()).rejects.toThrow('stopped: insufficient memory');
+  });
+
   test('times out and removes the sandbox', async () => {
     await client.close();
     setup({ readyAfter: 1_000_000 }, 400);
@@ -208,6 +218,40 @@ describe('readiness', () => {
     );
     const [sb] = [...fake.sandboxes.values()];
     expect(sb.status).toBe(11); // DESTROYED
+  });
+
+  test('probes steadily with one grant until the sandbox answers', async () => {
+    const sb = await client.sandboxes.create({ template: 'tmpl-fake', wait: false });
+    await sb.refresh();
+    const getAccess = vi.spyOn(fake.control, 'getSandboxAccess');
+    const probes: number[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    vi.spyOn((sb as any).access, 'unary').mockImplementation(async () => {
+      probes.push(performance.now());
+      // A proxy closes the connection while the access grant is on its way.
+      if (probes.length === 1) throw new ZeishError('');
+      if (probes.length < 6) throw new UnavailableError('no route yet');
+    });
+    await sb.waitReady();
+    // One that an older server answers at once, and one for the probes.
+    expect(getAccess).toHaveBeenCalledTimes(2);
+    // A wait that doubled would reach 3.2 s here.
+    const waits = probes.slice(1).map((at, i) => at - probes[i]);
+    expect(Math.max(...waits)).toBeLessThan(1000);
+  });
+
+  test('uses the answer of a server that waits for the start', async () => {
+    fake.waitsForStart = true;
+    fake.readyAfter = 1_000_000;
+    const getAccess = vi.spyOn(fake.control, 'getSandboxAccess');
+    const getSandbox = vi.spyOn(fake.control, 'getSandbox');
+    const sb = await client.sandboxes.create({ template: 'tmpl-fake' });
+    expect(sb.info.status).toBe('running');
+    expect(getSandbox).not.toHaveBeenCalled();
+    // No command of ours runs before the user's first one.
+    expect(fake.executions.size).toBe(0);
+    expect((await sb.exec.run('echo hi')).stdout).toBe('hi\n');
+    expect(getAccess).toHaveBeenCalledTimes(1);
   });
 
   test('destroy is idempotent', async () => {

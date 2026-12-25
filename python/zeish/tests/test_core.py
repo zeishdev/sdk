@@ -438,7 +438,18 @@ async def test_ready_wait_fails_fast_on_terminal_state(fake: FakeBackend) -> Non
             await sb.wait_ready()
 
 
-@pytest.mark.parametrize("target", ["refresh", "grant", "exec"])
+async def test_ready_wait_gives_the_reason_of_a_refused_start(fake: FakeBackend) -> None:
+    fake.ready_after = 10_000
+    async with _client(fake) as z:
+        sb = await z.sandboxes.create(template="t", wait=False)
+        record = fake.sandboxes[sb.id]
+        record.status = zeish.sandbox.control.v1.control_pb2.SANDBOX_STATE_STOPPED
+        record.last_error = "insufficient memory"
+        with pytest.raises(zeish.InvalidRequestError, match="stopped: insufficient memory"):
+            await sb.wait_ready()
+
+
+@pytest.mark.parametrize("target", ["refresh", "grant", "guest"])
 async def test_ready_wait_bounds_awaited_operations(
     fake: FakeBackend, monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
@@ -457,26 +468,56 @@ async def test_ready_wait_bounds_awaited_operations(
         elif target == "grant":
             monkeypatch.setattr(sb._access, "grant", hang)
         else:
-            monkeypatch.setattr(sb.exec, "run", hang)
+            monkeypatch.setattr(sb._access, "unary", hang)
 
         with pytest.raises(zeish.ReadyTimeoutError):
             await asyncio.wait_for(sb.wait_ready(timeout=0.3), timeout=2)
         assert entered.is_set()
 
 
-@pytest.mark.parametrize("probe", [zeish.ExecResult(1, "exited"), zeish.ExecResult(0, "timed_out")])
-async def test_ready_wait_requires_successful_guest_probe(
-    fake: FakeBackend, monkeypatch: pytest.MonkeyPatch, probe: zeish.ExecResult
+async def test_ready_wait_uses_the_answer_of_a_server_that_waits(
+    fake: FakeBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def run(*args, **kwargs):
-        return probe
+    fake.waits_for_start = True
+    fake.ready_after = 10_000
+    async with _client(fake) as z:
+        sb = await z.sandboxes.create(template="t")
+        assert sb.info.status == "running"
+        assert fake.faults.calls["get_sandbox_access"] == 1
+        assert fake.faults.calls["get_sandbox"] == 0
+        # No command of ours runs before the user's first one.
+        assert not fake.executions
+        assert (await sb.exec.run("echo hi")).stdout == "hi\n"
+        assert fake.faults.calls["get_sandbox_access"] == 1
+
+
+async def test_ready_wait_probes_steadily_with_one_grant(
+    fake: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forced: list[bool] = []
+    probes: list[float] = []
+
+    async def unary(*args, **kwargs):
+        probes.append(asyncio.get_running_loop().time())
+        if len(probes) < 6:
+            # A proxy closes the connection while the access grant is on its way.
+            raise zeish.ZeishError("") if len(probes) == 1 else zeish.UnavailableError("no route")
 
     async with _client(fake) as z:
         sb = await z.sandboxes.create(template="t", wait=False)
         await sb.refresh()
-        monkeypatch.setattr(sb.exec, "run", run)
-        with pytest.raises(zeish.ReadyTimeoutError, match=f"probe {probe.state}"):
-            await sb.wait_ready(timeout=0.05)
+        real_grant = sb._access.grant
+
+        async def grant(*, force: bool = False, desktop: bool = False):
+            forced.append(force)
+            return await real_grant(force=force, desktop=desktop)
+
+        monkeypatch.setattr(sb._access, "grant", grant)
+        monkeypatch.setattr(sb._access, "unary", unary)
+        await sb.wait_ready()
+    assert forced == [True] + [False] * 5
+    # A wait that doubled would reach 3.2 s here.
+    assert max(b - a for a, b in zip(probes, probes[1:], strict=False)) < 1
 
 
 @pytest.mark.parametrize("cancel", [False, True], ids=["failure", "cancellation"])

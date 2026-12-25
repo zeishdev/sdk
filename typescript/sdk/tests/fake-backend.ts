@@ -252,9 +252,11 @@ class FakeControl {
     return create(CloneSandboxResponseSchema, { sandbox: sb });
   }
 
-  async getSandboxAccess(req: { id: string }, o?: Opts) {
+  async getSandboxAccess(req: { id: string; waitSeconds: number }, o?: Opts) {
     this.auth('get_sandbox_access', o);
     const sb = this.get(req.id);
+    const waited = this.b.waitsForStart && req.waitSeconds > 0;
+    if (waited) sb.status = RUNNING;
     if (sb.status !== RUNNING)
       throw new ConnectError('Sandbox has no live runtime', Code.InvalidArgument);
     const token = `tok-${randomUUID().slice(0, 8)}`;
@@ -263,6 +265,7 @@ class FakeControl {
       sandboxRpcUrl: `fake://${sb.id}`,
       token,
       expiresAt: now(this.b.tokenTtl),
+      sandbox: waited ? sb : undefined,
     });
   }
 
@@ -886,7 +889,9 @@ function fakeService<T>(backend: FakeBackend, response: (init?: object) => Messa
 
 export class FakeBackend implements Backend {
   readonly apiKey: string;
-  readonly readyAfter: number;
+  readyAfter: number;
+  /** A server that holds an access request until the sandbox runs. */
+  waitsForStart = false;
   readonly tokenTtl: number;
   readonly faults = new Faults();
   /** SendInput to a command that has ended answers `unavailable`. */

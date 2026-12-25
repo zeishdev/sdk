@@ -39,9 +39,17 @@
       "seconds": 30,
       "doc": "Refresh a data-plane token this long before it expires."
     },
+    "start_wait_seconds": {
+      "value": 20,
+      "doc": "How long the server holds an access request for a sandbox that is still starting."
+    },
     "ready_poll_initial": {
-      "seconds": 0.1,
-      "doc": "Wait between readiness probes; doubles up to the maximum."
+      "seconds": 0.2,
+      "doc": "Wait between readiness probes. Steady at first, then doubles up to the maximum."
+    },
+    "ready_poll_steady": {
+      "seconds": 20,
+      "doc": "How long the wait between readiness probes stays at its first value."
     },
     "ready_poll_max": {
       "seconds": 2
@@ -231,6 +239,9 @@
     },
     "AuthService.Logout": {
       "why": "Ends a dashboard cookie session; clients use API keys or drop their own tokens."
+    },
+    "UsageService.ListSandboxActivity": {
+      "why": "Fills the dashboard's sandbox list; clients use GetSandboxStateHistory."
     },
     "FilesService.ListDirectory": {
       "why": "Duplicate of the sandbox data plane."

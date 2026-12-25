@@ -160,12 +160,18 @@ class FakeControl:
     async def get_sandbox_access(self, req, *, headers=None, timeout_ms=None):
         self._auth("get_sandbox_access", headers)
         sb = self._get(req.id)
+        waited = self._b.waits_for_start and req.wait_seconds > 0
+        if waited:
+            sb.status = RUNNING
         if sb.status != RUNNING:
             raise ConnectError(Code.INVALID_ARGUMENT, "Sandbox has no live runtime")
         token = f"tok-{uuid.uuid4().hex[:8]}"
         self._b.tokens[sb.id] = token
         return cpb.GetSandboxAccessResponse(
-            sandbox_rpc_url=f"fake://{sb.id}", token=token, expires_at=_now(self._b.token_ttl)
+            sandbox_rpc_url=f"fake://{sb.id}",
+            token=token,
+            expires_at=_now(self._b.token_ttl),
+            sandbox=sb if waited else None,
         )
 
     async def create_desktop_access(self, req, *, headers=None, timeout_ms=None):
@@ -723,6 +729,8 @@ class FakeBackend:
     ) -> None:
         self.api_key = api_key
         self.ready_after = ready_after
+        # A server that holds an access request until the sandbox runs.
+        self.waits_for_start = False
         self.token_ttl = token_ttl
         self.faults = Faults()
         self.sandboxes: dict[str, cpb.Sandbox] = {}

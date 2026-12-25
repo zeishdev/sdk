@@ -18,8 +18,12 @@ RETRY_INITIAL_BACKOFF = 0.2
 RETRY_MAX_BACKOFF = 5.0
 # Refresh a data-plane token this long before it expires.
 ACCESS_SKEW = 30.0
-# Wait between readiness probes; doubles up to the maximum.
-READY_POLL_INITIAL = 0.1
+# How long the server holds an access request for a sandbox that is still starting.
+START_WAIT_SECONDS = 20
+# Wait between readiness probes. Steady at first, then doubles up to the maximum.
+READY_POLL_INITIAL = 0.2
+# How long the wait between readiness probes stays at its first value.
+READY_POLL_STEADY = 20.0
 READY_POLL_MAX = 2.0
 # Longest single Wait call, so that idle proxies do not cut it.
 EXEC_WAIT_STEP = 30.0

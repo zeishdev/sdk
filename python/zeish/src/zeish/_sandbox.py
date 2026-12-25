@@ -23,6 +23,7 @@ from zeish._errors import (
     NotSupportedError,
     ReadyTimeoutError,
     UnavailableError,
+    ZeishError,
     translate,
 )
 from zeish._exec import AsyncExec, ExecDefaults
@@ -35,7 +36,9 @@ from zeish._spec import (
     MAX_TTL_SECONDS,
     READY_POLL_INITIAL,
     READY_POLL_MAX,
+    READY_POLL_STEADY,
     SNAPSHOT_TIMEOUT,
+    START_WAIT_SECONDS,
     TERMINAL_STATES,
     TTL_LABEL,
 )
@@ -43,6 +46,7 @@ from zeish._transport import call
 from zeish.cloud.control.v1 import internet_policy_pb2 as ipb
 from zeish.events.v1 import events_pb2 as evpb
 from zeish.sandbox.control.v1 import control_pb2 as cpb
+from zeish.sandbox.exec.v1 import exec_pb2 as epb
 
 if TYPE_CHECKING:
     from zeish._client import AsyncZeish
@@ -286,6 +290,23 @@ class _DataAccess:
             url, token, _ = grant
         return self._client._backend.data_plane(url), {"authorization": f"Bearer {token}"}
 
+    async def wait_for_start(self) -> cpb.Sandbox | None:
+        """Asks the server to answer when the sandbox runs, and keeps the grant it sends.
+        ``None`` from an older server, which answers at once."""
+        async with self._lock:
+            resp = await self._client._control(
+                "get_sandbox_access",
+                cpb.GetSandboxAccessRequest(id=self._sandbox_id, wait_seconds=START_WAIT_SECONDS),
+            )
+            if not resp.HasField("sandbox"):
+                return None
+            self._grants["sandbox"] = (
+                resp.sandbox_rpc_url,
+                resp.token,
+                _parse_time(resp.expires_at),
+            )
+            return resp.sandbox
+
     async def unary(
         self,
         service: Literal["exec", "data", "events", "desktop"],
@@ -418,41 +439,70 @@ class AsyncSandbox:
         return self.info
 
     async def wait_ready(self, timeout: float | None = None) -> AsyncSandbox:  # noqa: ASYNC109
-        """Wait until the sandbox is running and its guest agent runs a successful exec."""
+        """Wait until the sandbox is running and its guest agent answers."""
         budget = self._client.options.ready_timeout if timeout is None else timeout
         pending = f"sandbox {self.id} control plane"
+        steady_until = time.monotonic() + READY_POLL_STEADY
+        delay = READY_POLL_INITIAL
+
+        async def pause() -> None:
+            nonlocal delay
+            await asyncio.sleep(delay)
+            if time.monotonic() >= steady_until:
+                delay = min(delay * 2, READY_POLL_MAX)
+
+        async def wait_on_server() -> bool:
+            """Whether the server waited for the start and sent its access with the answer."""
+            try:
+                started = await self._access.wait_for_start()
+            except (UnavailableError, InvalidRequestError, NotFoundError):
+                # It has no machine yet, or did not start. The status says which.
+                return False
+            if started is None:
+                return False
+            self._proto = started
+            return self.info.status == "running"
 
         async def probe_until_ready() -> AsyncSandbox:
             nonlocal pending
-            delay = READY_POLL_INITIAL
+            pending = f"sandbox {self.id} start"
+            # The access from before a restart may name another address.
+            fresh = not await wait_on_server()
             while (status := self.info.status) != "running":
-                if status in TERMINAL_STATES:
+                # A stopped sandbox with an error is one whose start was refused.
+                refused = status == "stopped" and self.info.last_error
+                if status in TERMINAL_STATES or refused:
                     raise InvalidRequestError(
                         f"sandbox {self.id} is {status}: "
                         f"{self.info.last_error or 'no error reported'}",
                         code="failed_precondition",
                     )
                 pending = f"sandbox {self.id} stuck in {status}"
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, READY_POLL_MAX)
+                await pause()
                 await self.refresh()
 
             pending = f"sandbox {self.id} data plane"
-            delay = READY_POLL_INITIAL
             while True:
                 try:
-                    await self._access.grant(force=True)
-                    # A shell line, which needs no particular program.
-                    probe = await self.exec.run("exit 0")
-                    if probe.ok:
-                        return self
-                    detail = f"probe {probe.state} (exit {probe.exit_code})"
-                except (UnavailableError, InvalidRequestError, NotFoundError) as err:
-                    # "no live runtime" and proxyd 404/503 until routes converge.
+                    await self._access.grant(force=fresh)
+                    fresh = False
+                    # Answered by the guest agent. A command would start a process, which
+                    # takes Windows more than half a second.
+                    await self._access.unary(
+                        "exec", "list", epb.ListRequest(running_only=True), retry=False
+                    )
+                    return self
+                except ZeishError as err:
+                    # "no live runtime" and proxyd 404/503 until routes converge. A
+                    # connection that a proxy closes meanwhile has no class of its own.
+                    unclassified = type(err) is ZeishError
+                    not_yet = (UnavailableError, InvalidRequestError, NotFoundError)
+                    if not unclassified and not isinstance(err, not_yet):
+                        raise
                     detail = str(err)
                 pending = f"sandbox {self.id} data plane: {detail}"
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, READY_POLL_MAX)
+                await pause()
+                fresh = fresh or time.monotonic() >= steady_until
 
         task = asyncio.create_task(probe_until_ready())
         try:

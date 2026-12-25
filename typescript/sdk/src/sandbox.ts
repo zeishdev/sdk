@@ -39,6 +39,7 @@ import {
   type Snapshot,
 } from './gen/zeish/sandbox/control/v1/control_pb.js';
 import { EventKind, WatchEventsRequestSchema } from './gen/zeish/events/v1/events_pb.js';
+import { ListRequestSchema } from './gen/zeish/sandbox/exec/v1/exec_pb.js';
 import { DataAccess, type Host } from './data-access.js';
 import {
   InvalidRequestError,
@@ -46,6 +47,7 @@ import {
   NotSupportedError,
   ReadyTimeoutError,
   UnavailableError,
+  ZeishError,
 } from './errors.js';
 import { Exec } from './exec.js';
 import { Desktop } from './desktop.js';
@@ -57,6 +59,7 @@ import {
   MAX_TTL_SECONDS,
   READY_POLL_INITIAL_MS,
   READY_POLL_MAX_MS,
+  READY_POLL_STEADY_MS,
   SNAPSHOT_TIMEOUT_MS,
   TERMINAL_STATES,
   TTL_LABEL,
@@ -258,6 +261,15 @@ function snapshotInfo(s: Snapshot): SnapshotInfo {
   };
 }
 
+/** "No live runtime", and proxyd's 404 and 503 until routes converge. */
+function isNotReachable(error: unknown): error is Error {
+  return (
+    error instanceof UnavailableError ||
+    error instanceof InvalidRequestError ||
+    error instanceof NotFoundError
+  );
+}
+
 // -- sandbox --------------------------------------------------------------------------
 
 /** A sandbox handle. `await using sb = ...` destroys it on scope exit. */
@@ -305,54 +317,78 @@ export class Sandbox {
     return this.info;
   }
 
-  /** Wait until the sandbox is running and its guest agent runs a successful exec. */
+  /** Wait until the sandbox is running and its guest agent answers. */
   async waitReady(options: { timeoutMs?: number } = {}): Promise<this> {
     const budget = options.timeoutMs ?? this.client.options.readyTimeoutMs;
     let pending = `sandbox ${this.id} control plane`;
     let cancelled = false;
+    const steadyUntil = performance.now() + READY_POLL_STEADY_MS;
+    let delay = READY_POLL_INITIAL_MS;
+
+    const pause = async (): Promise<void> => {
+      await sleep(delay);
+      if (cancelled) throw new ReadyTimeoutError(`timed out waiting: ${pending}`);
+      if (performance.now() >= steadyUntil) delay = Math.min(delay * 2, READY_POLL_MAX_MS);
+    };
+
+    /** Whether the server waited for the start and sent its access with the answer. */
+    const waitOnServer = async (): Promise<boolean> => {
+      try {
+        const started = await this.access.waitForStart();
+        if (!started) return false;
+        this.current = started;
+        return this.info.status === 'running';
+      } catch (error) {
+        // It has no machine yet, or did not start. The status says which.
+        if (isNotReachable(error)) return false;
+        throw error;
+      }
+    };
 
     const probeUntilReady = async (): Promise<this> => {
-      let delay = READY_POLL_INITIAL_MS;
+      pending = `sandbox ${this.id} start`;
+      // The access from before a restart may name another address.
+      let fresh = !(await waitOnServer());
       let status: string;
       while ((status = this.info.status) !== 'running') {
-        if (TERMINAL_STATES.has(status)) {
+        // A stopped sandbox with an error is one whose start was refused.
+        const refused = status === 'stopped' && this.info.lastError;
+        if (TERMINAL_STATES.has(status) || refused) {
           throw new InvalidRequestError(
             `sandbox ${this.id} is ${status}: ${this.info.lastError || 'no error reported'}`,
             { code: 'failed_precondition' }
           );
         }
         pending = `sandbox ${this.id} stuck in ${status}`;
-        await sleep(delay);
-        if (cancelled) throw new ReadyTimeoutError(`timed out waiting: ${pending}`);
-        delay = Math.min(delay * 2, READY_POLL_MAX_MS);
+        await pause();
         await this.refresh();
       }
       pending = `sandbox ${this.id} data plane`;
-      delay = READY_POLL_INITIAL_MS;
       for (;;) {
         let detail: string;
         try {
-          await this.access.grant(true);
-          // A shell line, which needs no particular program.
-          const probe = await this.exec.run('exit 0');
-          if (probe.ok) return this;
-          detail = `probe ${probe.state} (exit ${probe.exitCode})`;
+          await this.access.grant(fresh);
+          fresh = false;
+          // Answered by the guest agent. A command would start a process, which
+          // takes Windows more than half a second.
+          await this.access.unary(
+            'exec.list',
+            (plane, o) => plane.exec.list(create(ListRequestSchema, { runningOnly: true }), o),
+            { retry: false }
+          );
+          return this;
         } catch (error) {
-          // "no live runtime" and proxyd 404/503 until routes converge.
-          if (
-            error instanceof UnavailableError ||
-            error instanceof InvalidRequestError ||
-            error instanceof NotFoundError
-          ) {
+          // A connection that a proxy closes meanwhile has no class of its own.
+          const unclassified = error instanceof ZeishError && error.constructor === ZeishError;
+          if (isNotReachable(error) || unclassified) {
             detail = error.message;
           } else {
             throw error;
           }
         }
         pending = `sandbox ${this.id} data plane: ${detail}`;
-        await sleep(delay);
-        if (cancelled) throw new ReadyTimeoutError(`timed out waiting: ${pending}`);
-        delay = Math.min(delay * 2, READY_POLL_MAX_MS);
+        await pause();
+        fresh ||= performance.now() >= steadyUntil;
       }
     };
 

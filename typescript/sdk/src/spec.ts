@@ -18,8 +18,12 @@ export const RETRY_INITIAL_BACKOFF_MS = 200;
 export const RETRY_MAX_BACKOFF_MS = 5000;
 /** Refresh a data-plane token this long before it expires. */
 export const ACCESS_SKEW_MS = 30000;
-/** Wait between readiness probes; doubles up to the maximum. */
-export const READY_POLL_INITIAL_MS = 100;
+/** How long the server holds an access request for a sandbox that is still starting. */
+export const START_WAIT_SECONDS = 20;
+/** Wait between readiness probes. Steady at first, then doubles up to the maximum. */
+export const READY_POLL_INITIAL_MS = 200;
+/** How long the wait between readiness probes stays at its first value. */
+export const READY_POLL_STEADY_MS = 20000;
 export const READY_POLL_MAX_MS = 2000;
 /** Longest single Wait call, so that idle proxies do not cut it. */
 export const EXEC_WAIT_STEP_MS = 30000;

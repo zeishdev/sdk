@@ -588,20 +588,24 @@ class KillSandboxResponse(_message.Message):
     def __init__(self, sandbox: _Optional[_Union[Sandbox, _Mapping]] = ...) -> None: ...
 
 class GetSandboxAccessRequest(_message.Message):
-    __slots__ = ("id",)
+    __slots__ = ("id", "wait_seconds")
     ID_FIELD_NUMBER: _ClassVar[int]
+    WAIT_SECONDS_FIELD_NUMBER: _ClassVar[int]
     id: str
-    def __init__(self, id: _Optional[str] = ...) -> None: ...
+    wait_seconds: int
+    def __init__(self, id: _Optional[str] = ..., wait_seconds: _Optional[int] = ...) -> None: ...
 
 class GetSandboxAccessResponse(_message.Message):
-    __slots__ = ("sandbox_rpc_url", "token", "expires_at")
+    __slots__ = ("sandbox_rpc_url", "token", "expires_at", "sandbox")
     SANDBOX_RPC_URL_FIELD_NUMBER: _ClassVar[int]
     TOKEN_FIELD_NUMBER: _ClassVar[int]
     EXPIRES_AT_FIELD_NUMBER: _ClassVar[int]
+    SANDBOX_FIELD_NUMBER: _ClassVar[int]
     sandbox_rpc_url: str
     token: str
     expires_at: str
-    def __init__(self, sandbox_rpc_url: _Optional[str] = ..., token: _Optional[str] = ..., expires_at: _Optional[str] = ...) -> None: ...
+    sandbox: Sandbox
+    def __init__(self, sandbox_rpc_url: _Optional[str] = ..., token: _Optional[str] = ..., expires_at: _Optional[str] = ..., sandbox: _Optional[_Union[Sandbox, _Mapping]] = ...) -> None: ...
 
 class GetTerminalUrlRequest(_message.Message):
     __slots__ = ("id",)

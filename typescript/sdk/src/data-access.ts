@@ -4,10 +4,11 @@ import { create } from '@bufbuild/protobuf';
 import {
   CreateDesktopAccessRequestSchema,
   GetSandboxAccessRequestSchema,
+  type Sandbox as ProtoSandbox,
 } from './gen/zeish/sandbox/control/v1/control_pb.js';
 import type { ResolvedOptions } from './config.js';
 import { AuthError, NotSupportedError, translate } from './errors.js';
-import { ACCESS_SKEW_MS } from './spec.js';
+import { ACCESS_SKEW_MS, START_WAIT_SECONDS } from './spec.js';
 import { call, type Backend, type CallOptions, type DataPlane } from './transport.js';
 
 /** What sandboxes and data access need from the client. */
@@ -85,6 +86,35 @@ export class DataAccess {
         plane: this.host.backend.dataPlane(g.url),
         headers: { authorization: `Bearer ${g.token}` },
       };
+    };
+    const result = this.tail.then(run, run);
+    this.tail = result.catch(() => undefined);
+    return result;
+  }
+
+  /**
+   * Asks the server to answer when the sandbox runs, and keeps the grant it sends.
+   * Undefined from an older server, which answers at once.
+   */
+  waitForStart(): Promise<ProtoSandbox | undefined> {
+    const run = async () => {
+      const fetched = await this.host.control('get_sandbox_access', o =>
+        this.host.backend.control.getSandboxAccess(
+          create(GetSandboxAccessRequestSchema, {
+            id: this.sandboxId,
+            waitSeconds: START_WAIT_SECONDS,
+          }),
+          o
+        )
+      );
+      if (!fetched.sandbox) return undefined;
+      const expires = Date.parse(fetched.expiresAt);
+      this.grants.sandbox = {
+        url: fetched.sandboxRpcUrl,
+        token: fetched.token,
+        expiresAtMs: Number.isNaN(expires) ? 0 : expires,
+      };
+      return fetched.sandbox;
     };
     const result = this.tail.then(run, run);
     this.tail = result.catch(() => undefined);
