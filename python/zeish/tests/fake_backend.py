@@ -24,6 +24,7 @@ from connectrpc.errors import ConnectError
 from google.protobuf.json_format import ParseDict
 from google.protobuf.message import Message
 from google.protobuf.struct_pb2 import Value
+from zeish._files import _FETCH_WINDOWS, _UNPACK_WINDOWS
 from zeish.cloud.control.v1 import audit_pb2 as aupb
 from zeish.cloud.control.v1 import auth_pb2 as apb2
 from zeish.cloud.control.v1 import billing_pb2 as bpb
@@ -48,9 +49,19 @@ from zeish.sandbox.exec.v1 import exec_pb2 as epb
 RUNNING = cpb.SANDBOX_STATE_RUNNING
 
 
-# bsdtar where there is one, since a guest that is not Linux has that. On macOS it would
-# add ``._`` files without COPYFILE_DISABLE.
-_OTHER_SYSTEM_PROGRAMS = {"tar": shutil.which("bsdtar") or "tar"}
+# bsdtar where there is one, since Windows has that. On macOS it would add ``._`` files
+# without COPYFILE_DISABLE.
+_WINDOWS_TAR = shutil.which("bsdtar") or "tar"
+# What the two cmd.exe lines of the SDK do.
+_FETCH_IN_SH = rf"""P=$(printf %s "$ZEISH_PATH" | tr '\\' /); W=$PWD
+if [ -d "$P" ]; then
+  cd "$P" && {_WINDOWS_TAR} --format=pax "--exclude=$ZEISH_COPY" -cf "$W/$ZEISH_COPY" .
+elif [ -e "$P" ]; then cp "$P" "$ZEISH_COPY" && exit 43
+else exit 44; fi"""
+_UNPACK_IN_SH = rf"""D=$(printf %s "$ZEISH_DIR" | tr '\\' /)
+case $D in ?:*) echo "no drives here" >&2; exit 1;; esac
+mkdir -p "$D" && {_WINDOWS_TAR} -xPf "$ZEISH_COPY" -C "$ZEISH_ROOT"
+"""
 
 
 class Faults:
@@ -368,9 +379,14 @@ class FakeExec:
         x = _Execution(uuid.uuid4().hex[:12], spec)
         self._b.executions[x.id] = x
         argv = ["/bin/sh", "-c", spec.shell] if spec.shell else list(spec.argv)
-        if not spec.shell and self._b.sandboxes[self._sid].guest_os != "linux":
-            # Linux programs do not exist there.
-            argv[0] = _OTHER_SYSTEM_PROGRAMS.get(argv[0], f"missing-{argv[0]}")
+        if self._b.sandboxes[self._sid].guest_os == "windows":
+            if spec.shell == _FETCH_WINDOWS:
+                argv[2] = _FETCH_IN_SH
+            elif spec.shell == _UNPACK_WINDOWS:
+                argv[2] = _UNPACK_IN_SH
+            elif not spec.shell:
+                # Linux programs do not exist there.
+                argv[0] = f"missing-{argv[0]}"
         cwd = self._b.workspace(self._sid)
         if spec.working_dir:
             cwd = (
@@ -751,7 +767,7 @@ class FakeBackend:
             id=f"sbx-{uuid.uuid4().hex[:8]}",
             name=name,
             template_id=template_id,
-            guest_os="other" if template_id == "other-system" else "linux",
+            guest_os="windows" if template_id == "windows" else "linux",
             labels=labels,
             status=cpb.SANDBOX_STATE_CREATING,
             created_at=_now(),

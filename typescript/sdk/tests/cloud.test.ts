@@ -354,7 +354,11 @@ test('sandbox control methods', async () => {
   await sb.update({ networkId: 'net_1' });
   req = last('update_sandbox');
   expect([req.networkId, req.clearNetworkId, req.setLabels]).toEqual(['net_1', false, false]);
+  expect(req.allowMachineReplacement).toBe(false);
+  await sb.update({ cpu: 4, allowMachineReplacement: true });
+  expect(last('update_sandbox').allowMachineReplacement).toBe(true);
   await expect(sb.update({})).rejects.toThrow('nothing to update');
+  await expect(sb.update({ allowMachineReplacement: true })).rejects.toThrow('nothing to update');
 
   await sb.syncSshKeys();
   expect(last('sync_ssh_keys').id).toBe('sbx-1');

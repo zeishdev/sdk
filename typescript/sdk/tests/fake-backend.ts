@@ -34,6 +34,7 @@ import { BillingResponseSchema } from '../src/gen/zeish/cloud/control/v1/billing
 import { UpdateOrganizationLimitsResponseSchema } from '../src/gen/zeish/cloud/control/v1/limits_pb.js';
 import { OrganizationsResponseSchema } from '../src/gen/zeish/cloud/control/v1/organizations_pb.js';
 import { UsageResponseSchema } from '../src/gen/zeish/cloud/control/v1/usage_pb.js';
+import { FETCH_WINDOWS, UNPACK_WINDOWS } from '../src/files.js';
 import { SupportResponseSchema } from '../src/gen/zeish/cloud/control/v1/support_pb.js';
 import { UsersResponseSchema } from '../src/gen/zeish/cloud/control/v1/users_pb.js';
 import { ProgrammaticAccessResponseSchema } from '../src/gen/zeish/cloud/control/v1/programmatic_access_pb.js';
@@ -154,9 +155,18 @@ export class Faults {
   }
 }
 
-// bsdtar where there is one, since a guest that is not Linux has that. On macOS it would
-// add `._` files without COPYFILE_DISABLE.
-const OTHER_SYSTEM_TAR = existsSync('/usr/bin/bsdtar') ? '/usr/bin/bsdtar' : 'tar';
+// bsdtar where there is one, since Windows has that. On macOS it would add `._` files
+// without COPYFILE_DISABLE.
+const WINDOWS_TAR = existsSync('/usr/bin/bsdtar') ? '/usr/bin/bsdtar' : 'tar';
+// What the two cmd.exe lines of the SDK do.
+const FETCH_IN_SH = String.raw`P=$(printf %s "$ZEISH_PATH" | tr '\\' /); W=$PWD
+if [ -d "$P" ]; then
+  cd "$P" && ${WINDOWS_TAR} --format=pax "--exclude=$ZEISH_COPY" -cf "$W/$ZEISH_COPY" .
+elif [ -e "$P" ]; then cp "$P" "$ZEISH_COPY" && exit 43
+else exit 44; fi`;
+const UNPACK_IN_SH = String.raw`D=$(printf %s "$ZEISH_DIR" | tr '\\' /)
+case $D in ?:*) echo "no drives here" >&2; exit 1;; esac
+mkdir -p "$D" && ${WINDOWS_TAR} -xPf "$ZEISH_COPY" -C "$ZEISH_ROOT"`;
 
 // -- control plane ------------------------------------------------------------------------
 
@@ -527,9 +537,11 @@ class FakeExec {
     const x = new FakeExecution(randomUUID().replace(/-/g, '').slice(0, 12), spec);
     this.b.executions.set(x.id, x);
     const argv = spec.shell ? ['/bin/sh', '-c', spec.shell] : [...spec.argv];
-    // Linux programs do not exist on another system.
-    if (!spec.shell && this.b.sandboxes.get(this.sid)?.guestOs !== 'linux') {
-      argv[0] = argv[0] === 'tar' ? OTHER_SYSTEM_TAR : `missing-${argv[0]}`;
+    if (this.b.sandboxes.get(this.sid)?.guestOs === 'windows') {
+      if (spec.shell === FETCH_WINDOWS) argv[2] = FETCH_IN_SH;
+      else if (spec.shell === UNPACK_WINDOWS) argv[2] = UNPACK_IN_SH;
+      // Linux programs do not exist there.
+      else if (!spec.shell) argv[0] = `missing-${argv[0]}`;
     }
     let cwd = this.b.workspace(this.sid);
     if (spec.workingDir)
@@ -971,7 +983,7 @@ export class FakeBackend implements Backend {
       id: `sbx-${randomUUID().slice(0, 8)}`,
       name,
       templateId,
-      guestOs: templateId === 'other-system' ? 'other' : 'linux',
+      guestOs: templateId === 'windows' ? 'windows' : 'linux',
       labels,
       status: SandboxState.CREATING,
       createdAt: now(),

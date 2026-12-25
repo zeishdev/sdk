@@ -2,6 +2,23 @@
 
 `zeish`, `@zeish/sdk` and `harbor-zeish` share one version number.
 
+## 0.4.0
+
+### Added
+
+- `files.upload` and `files.download` take any path on Windows. Before, they stayed in
+  `C:\workspace`.
+- `harbor-zeish` runs tasks with `os = "windows"`.
+- Guides for commands on Windows and for agents that use the desktop.
+
+### Changed
+
+- `sandbox.update` keeps the machine. A new template, cpu, memory or network needs a new
+  machine, which loses everything outside attached volumes, so it is refused unless
+  `allow_machine_replacement` / `allowMachineReplacement` is set.
+- `sync_ssh_keys` / `syncSshKeys` adds the keys to the running sandbox instead of replacing its
+  machine. It removes only keys that were deleted from an account in the organization.
+
 ## 0.3.0
 
 Python, TypeScript and `zeishctl` now take their defaults, error mapping and retry rules from

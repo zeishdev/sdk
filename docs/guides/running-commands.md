@@ -53,6 +53,18 @@ async for event in job.attach():  # output from the beginning, then the exit
 - `await job.send_input(data)` and `await job.close_stdin()` feed standard input.
 - `await job.signal("term")` and `await job.kill()` stop it.
 
+## Windows
+
+A string runs through `cmd.exe`, a list runs the program directly:
+
+```python
+await sandbox.exec.run("dir /b & ver")
+await sandbox.exec.run(["powershell", "-NoProfile", "-Command", "Get-Process"])
+```
+
+Commands start in `C:\workspace` unless you pass `cwd=`, and run as the system account. With
+`user=` they raise `NotSupportedError`, since that needs Linux programs.
+
 ## Next
 
 [Files](files.md)

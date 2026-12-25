@@ -7,8 +7,8 @@ through the exec plane, and use a private directory under ``/tmp`` and standard 
 tools (``mktemp``, ``tar``, ``dd``, ``base64``, and a shell). Archive data is transferred in
 bounded chunks and spools to disk past 8 MiB.
 
-On a system other than Linux, transfers stay in the workspace. Only ``tar`` runs there, and
-only for directories.
+On Windows, both directions keep a file or an archive in the workspace, and ``cmd.exe`` and
+``tar`` move it to or from its place.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import IO, TYPE_CHECKING
 
 from zeish._errors import (
@@ -37,6 +37,7 @@ from zeish._errors import (
 )
 from zeish._exec import (
     AsyncExecution,
+    Command,
     ExecResult,
     Exited,
     Output,
@@ -60,6 +61,26 @@ _UNPACK = f'[ -f "$2" ] || exit {_MISSING}; mkdir -p "$1" && tar -xf "$2" -C "$1
 # tar can finish at the archive end marker before SendInput closes stdin.
 # Keep the FIFO reader alive until EOF, while preserving extraction failures.
 _UNPACK_STDIN = 'mkdir -p "$1" && tar -xf - -C "$1" && cat >/dev/null'
+
+_IS_FILE = 43  # exit code of _FETCH_WINDOWS for a file, which it copies as it is
+# By its full path, because cmd.exe looks for a program in the current folder first.
+_TAR = r'"%SystemRoot%\System32\tar.exe"'
+# Copies %ZEISH_PATH% to %ZEISH_COPY% in the workspace, where commands start: a directory as an
+# archive, which may be inside that directory. cmd.exe fills in %CD% before it runs the line.
+# pax keeps every file name.
+_FETCH_WINDOWS = (
+    rf'if exist "%ZEISH_PATH%\" (cd /d "%ZEISH_PATH%" && {_TAR} --format=pax '
+    r'"--exclude=%ZEISH_COPY%" -cf "%CD%\%ZEISH_COPY%" .) '
+    r'else if exist "%ZEISH_PATH%" (copy /b /y "%ZEISH_PATH%" "%ZEISH_COPY%" >nul '
+    f"&& exit {_IS_FILE}) else exit {_MISSING}"
+)
+# Unpacks %ZEISH_COPY% below %ZEISH_ROOT%. tar would replace a file that is in the way of a
+# folder, so mkdir makes the folder first and fails there.
+_UNPACK_WINDOWS = (
+    r'mkdir "%ZEISH_DIR%" 2>nul & if exist "%ZEISH_DIR%\" '
+    rf'({_TAR} -xPf "%ZEISH_COPY%" -C "%ZEISH_ROOT%") '
+    r'else (echo cannot create the folder "%ZEISH_DIR%" 1>&2& exit 1)'
+)
 
 
 @dataclass(frozen=True)
@@ -276,7 +297,7 @@ class AsyncFiles:
         if not await asyncio.to_thread(src.exists):
             raise FileNotFoundError(src)
         if not self._access.is_linux:
-            return await self._upload_to_workspace(src, remote)
+            return await self._upload_to_windows(src, remote)
         with tempfile.SpooledTemporaryFile(max_size=_SPOOL) as archive:
             if await asyncio.to_thread(src.is_dir):
                 _pack(archive, src, arcname=".")
@@ -298,25 +319,29 @@ class AsyncFiles:
         """Copy a remote file or directory to a local path."""
         dest = Path(local)
         if not self._access.is_linux:
-            return await self._download_from_workspace(remote, dest)
+            return await self._download_from_windows(remote, dest)
         with tempfile.SpooledTemporaryFile(max_size=_SPOOL) as archive:
             await self._pipe_out(archive, remote)
             archive.seek(0)
             with tarfile.open(fileobj=archive, mode="r|") as tar:
                 _unpack(tar, dest)
 
-    async def _upload_to_workspace(self, src: Path, remote: str) -> None:
-        if not await asyncio.to_thread(src.is_dir):
-            with await asyncio.to_thread(open, src, "rb") as file:
-                return await self._write_from(remote, file)
-        await self.mkdir(remote)
+    async def _upload_to_windows(self, src: Path, remote: str) -> None:
+        path = PureWindowsPath(remote)
+        # The archive names the whole path below the drive.
+        inside = path.relative_to(path.anchor).as_posix()
+        root = PureWindowsPath(path.anchor).as_posix()
         name = f".zeish-upload-{uuid.uuid4().hex}.tar"
+        source = await asyncio.to_thread(src.resolve)
+        folder = path if await asyncio.to_thread(source.is_dir) else path.parent
+        env = {"ZEISH_DIR": str(folder), "ZEISH_COPY": name, "ZEISH_ROOT": root}
         try:
             with tempfile.SpooledTemporaryFile(max_size=_SPOOL) as archive:
-                _pack(archive, src, arcname=".")
+                _pack(archive, source, arcname=inside)
                 archive.seek(0)
                 await self._write_from(name, archive)
-            result = await self._exec_run(["tar", "-xf", name, "-C", remote])
+            # Without -P, tar refuses to go through a link on the way.
+            result = await self._exec_run(_UNPACK_WINDOWS, env)
         finally:
             await self._discard(name)
         if not result.ok:
@@ -324,37 +349,33 @@ class AsyncFiles:
                 f"upload failed ({result.state} {result.exit_code}): {result.stderr.strip()}"
             )
 
-    async def _download_from_workspace(self, remote: str, dest: Path) -> None:
-        try:
-            info = await self.stat(remote)
-        except NotFoundError as err:
-            raise PathNotFoundError(f"{remote} does not exist in the sandbox") from err
-        if info.type != "directory":
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with await asyncio.to_thread(open, dest, "wb") as file:
-                async with aclosing(self.read_stream(remote)) as chunks:
-                    async for chunk in chunks:
-                        file.write(chunk)
-            return
+    async def _download_from_windows(self, remote: str, dest: Path) -> None:
         name = f".zeish-download-{uuid.uuid4().hex}.tar"
+        env = {"ZEISH_PATH": str(PureWindowsPath(remote)), "ZEISH_COPY": name}
         try:
-            # pax keeps every file name. The archive itself may be inside ``remote``.
-            result = await self._exec_run(
-                ["tar", "--format=pax", f"--exclude={name}", "-cf", name, "-C", remote, "."]
-            )
+            result = await self._exec_run(_FETCH_WINDOWS, env)
+            if result.state == "exited" and result.exit_code == _MISSING:
+                raise PathNotFoundError(f"{remote} does not exist in the sandbox")
+            if result.state == "exited" and result.exit_code == _IS_FILE:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with await asyncio.to_thread(open, dest, "wb") as file:
+                    return await self._read_into(name, file)
             if not result.ok:
                 raise ZeishError(
                     f"download failed ({result.state} {result.exit_code}): {result.stderr.strip()}"
                 )
             with tempfile.SpooledTemporaryFile(max_size=_SPOOL) as archive:
-                async with aclosing(self.read_stream(name)) as chunks:
-                    async for chunk in chunks:
-                        archive.write(chunk)
+                await self._read_into(name, archive)
                 archive.seek(0)
                 with tarfile.open(fileobj=archive, mode="r|") as tar:
                     _unpack(tar, dest)
         finally:
             await self._discard(name)
+
+    async def _read_into(self, path: str, sink: IO[bytes]) -> None:
+        async with aclosing(self.read_stream(path)) as chunks:
+            async for chunk in chunks:
+                sink.write(chunk)
 
     async def _unpack_from_workspace(self, archive: IO[bytes], target: str) -> ExecResult | None:
         """Store the archive in the workspace and unpack it. ``None`` where the workspace cannot
@@ -479,8 +500,8 @@ class AsyncFiles:
             except ZeishError:
                 pass
 
-    async def _exec_run(self, argv: list[str]) -> ExecResult:
-        spec = command_spec(argv)
+    async def _exec_run(self, cmd: Command, env: dict[str, str] | None = None) -> ExecResult:
+        spec = command_spec(cmd, env=env)
         async with aclosing(
             self._access.server_stream("exec", "run", epb.RunRequest(spec=spec))
         ) as resps:

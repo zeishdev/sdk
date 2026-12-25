@@ -412,6 +412,7 @@
     "sandbox.terminal_url": [],
     "sandbox.tunnel_access": ["ttl_seconds"],
     "sandbox.update": [
+      "allow_machine_replacement",
       "cpu",
       "labels",
       "memory",

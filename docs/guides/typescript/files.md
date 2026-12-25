@@ -38,6 +38,12 @@ destination. The sandbox image needs a shell and `tar`; downloads also need `mkt
 needs twice the space for a short time. Where that is not possible, it sends the archive
 through `stdin`, which is slower.
 
+## Windows
+
+Workspace files are in `C:\workspace`, and paths relative to it work as on Linux. Transfers
+take any path, such as `C:/tests` or `C:\Users\Public\app.log`, and create missing folders.
+Both directions keep a copy in the workspace for a short time.
+
 ## Next
 
 [Sandbox lifecycle](lifecycle.md)

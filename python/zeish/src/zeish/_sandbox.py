@@ -582,9 +582,14 @@ class AsyncSandbox:
         network_id: str | None = _UNSET,
         volume_ids: list[str] | None = None,
         labels: dict[str, str] | None = None,
+        allow_machine_replacement: bool = False,
     ) -> SandboxInfo:
         """Change the given settings. ``network_id=None`` detaches the network; ``volume_ids``
-        and ``labels`` replace the current sets (an empty value clears them)."""
+        and ``labels`` replace the current sets (an empty value clears them).
+
+        A new template, cpu, memory or network needs a new machine and is refused unless
+        ``allow_machine_replacement`` is set. Everything outside attached volumes is then lost:
+        files, installed packages and running processes."""
         request = cpb.UpdateSandboxRequest(
             id=self.id,
             name=name or "",
@@ -592,6 +597,7 @@ class AsyncSandbox:
             region=region or "",
             cpu=cpu or 0,
             memory=memory or 0,
+            allow_machine_replacement=allow_machine_replacement,
         )
         changed = any(v is not None for v in (name, template_id, region, cpu, memory))
         if network_id is not _UNSET:
@@ -615,7 +621,8 @@ class AsyncSandbox:
         return self.info
 
     async def sync_ssh_keys(self) -> SandboxInfo:
-        """Push the organization's SSH keys into the sandbox."""
+        """Add your SSH keys and those of its creator to the running sandbox, and remove keys
+        deleted from an account in your organization. Its machine and files stay."""
         resp = await self._client._control("sync_ssh_keys", cpb.SyncSshKeysRequest(id=self.id))
         self._proto = resp.sandbox
         return self.info

@@ -56,7 +56,8 @@ Leaving the scope deletes the sandbox.
 2. [Running commands](docs/guides/running-commands.md)
 3. [Files](docs/guides/files.md)
 4. [Sandbox lifecycle](docs/guides/lifecycle.md)
-5. [Configuration and errors](docs/guides/configuration.md)
+5. [Desktop](docs/guides/desktop.md)
+6. [Configuration and errors](docs/guides/configuration.md)
 
 The same guides for TypeScript are in
 [`docs/guides/typescript`](docs/guides/typescript/getting-started.md). Runnable Python

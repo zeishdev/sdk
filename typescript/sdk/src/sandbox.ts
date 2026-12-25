@@ -159,6 +159,11 @@ export interface UpdateOptions {
   volumeIds?: string[];
   /** Replaces the labels; an empty object clears them. */
   labels?: Record<string, string>;
+  /**
+   * Accepts a new machine, which a new template, cpu, memory or network needs. Everything
+   * outside attached volumes is lost: files, installed packages and running processes.
+   */
+  allowMachineReplacement?: boolean;
 }
 
 /** A live event from `sandbox.watchEvents` (execution, desktop and lifecycle events). */
@@ -541,10 +546,12 @@ export class Sandbox {
 
   /**
    * Change the given settings. `networkId: null` detaches the network; `volumeIds` and
-   * `labels` replace the current sets (an empty value clears them).
+   * `labels` replace the current sets (an empty value clears them). A change that needs a new
+   * machine is refused unless `allowMachineReplacement` is set.
    */
   async update(options: UpdateOptions): Promise<SandboxInfo> {
-    if (Object.values(options).every(v => v === undefined)) {
+    const { allowMachineReplacement, ...changes } = options;
+    if (Object.values(changes).every(v => v === undefined)) {
       throw new TypeError('nothing to update; pass at least one field');
     }
     const req = create(UpdateSandboxRequestSchema, {
@@ -560,11 +567,15 @@ export class Sandbox {
       setVolumeIds: options.volumeIds !== undefined,
       labels: options.labels,
       setLabels: options.labels !== undefined,
+      allowMachineReplacement,
     });
     return this.lifecycle('update_sandbox', o => this.client.backend.control.updateSandbox(req, o));
   }
 
-  /** Push the organization's SSH keys into the sandbox. */
+  /**
+   * Add your SSH keys and those of its creator to the running sandbox, and remove keys deleted
+   * from an account in your organization. Its machine and files stay.
+   */
   async syncSshKeys(): Promise<SandboxInfo> {
     return this.lifecycle('sync_ssh_keys', o =>
       this.client.backend.control.syncSshKeys(create(SyncSshKeysRequestSchema, { id: this.id }), o)

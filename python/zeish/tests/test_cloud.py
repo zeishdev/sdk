@@ -280,8 +280,13 @@ async def test_sandbox_control_methods(fake: FakeBackend) -> None:
         await sb.update(network_id="net_1")
         req = last(fake, "update_sandbox")
         assert req.network_id == "net_1" and not req.clear_network_id and not req.set_labels
+        assert not req.allow_machine_replacement
+        await sb.update(cpu=4, allow_machine_replacement=True)
+        assert last(fake, "update_sandbox").allow_machine_replacement
         with pytest.raises(ValueError, match="nothing to update"):
             await sb.update()
+        with pytest.raises(ValueError, match="nothing to update"):
+            await sb.update(allow_machine_replacement=True)
 
         await sb.sync_ssh_keys()
         assert last(fake, "sync_ssh_keys").id == "sbx-1"

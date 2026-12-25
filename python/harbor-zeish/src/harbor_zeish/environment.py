@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.environments.capabilities import EnvironmentCapabilities
 from harbor.environments.options import EnvironmentOptions
-from harbor.models.task.config import NetworkMode, NetworkPolicy
+from harbor.models.task.config import NetworkMode, NetworkPolicy, TaskOS
 from harbor.models.trial.paths import EnvironmentPaths
 from pydantic import Field
 
@@ -46,7 +46,8 @@ class ZeishEnvironment(BaseEnvironment):
 
     @property
     def capabilities(self) -> EnvironmentCapabilities:
-        return EnvironmentCapabilities()
+        # The template decides which system runs, and Harbor asks before there is one.
+        return EnvironmentCapabilities(windows=True)
 
     def _validate_definition(self) -> None:
         # Harbor accepts a prebuilt image without an environment directory.
@@ -135,9 +136,12 @@ class ZeishEnvironment(BaseEnvironment):
             log_dirs = [str(path) for path in (
                 paths.agent_dir, paths.user_agent_dir, paths.verifier_dir, paths.artifacts_dir
             )]
-            result = await self._sandbox.exec.run(
-                ["install", "-d", "-m", "0777", "--", *log_dirs], cwd="/", user="root"
-            )
+            if self.os == TaskOS.WINDOWS:
+                result = await self._sandbox.exec.run(self._ensure_dirs_command(log_dirs))
+            else:
+                result = await self._sandbox.exec.run(
+                    ["install", "-d", "-m", "0777", "--", *log_dirs], cwd="/", user="root"
+                )
             if not result.ok:
                 raise RuntimeError(f"Could not initialize Harbor log directories: {result.stderr}")
         except BaseException:
@@ -146,6 +150,25 @@ class ZeishEnvironment(BaseEnvironment):
             else:
                 await self.stop()
             raise
+
+    # Harbor joins its commands for Windows with ``&``. cmd.exe counts all that follows an
+    # ``if`` as part of it, so one folder that is there already would end the whole line.
+    def _ensure_dirs_command(self, dirs, *, chmod: bool = True) -> str:
+        if self.os != TaskOS.WINDOWS:
+            return super()._ensure_dirs_command(dirs, chmod=chmod)
+        return " & ".join(
+            rf'(if not exist "{path}\" mkdir "{path}")' for path in map(PureWindowsPath, dirs)
+        )
+
+    def _empty_dirs_command(self, dirs, *, chmod: bool = True) -> str:
+        if self.os != TaskOS.WINDOWS:
+            return super()._empty_dirs_command(dirs, chmod=chmod)
+        return " & ".join(
+            rf'(if exist "{path}\" (del /f /q "{path}\*" 2>nul '
+            rf'& for /d %I in ("{path}\*") do rmdir /s /q "%I") '
+            rf'else (del /f /q "{path}" 2>nul & mkdir "{path}"))'
+            for path in map(PureWindowsPath, dirs)
+        )
 
     async def stop(self, delete: bool = True) -> None:
         client, sandbox = self._client, self._sandbox
@@ -177,7 +200,8 @@ class ZeishEnvironment(BaseEnvironment):
             cwd=cwd or self.task_env_config.workdir or None,
             env=self._merge_env(env),
             timeout=timeout_sec,
-            user=self._resolve_user(user),
+            # Commands on Windows have one user, and the SDK switches users with Linux tools.
+            user=None if self.os == TaskOS.WINDOWS else self._resolve_user(user),
         )
         # The protocol defines exit_code only for normal exits.
         if result.state == "exited":

@@ -8,15 +8,14 @@
  * (mktemp, tar, dd, base64 and a shell). Archive data moves in bounded chunks; downloads
  * spool to a local temporary file.
  *
- * On a system other than Linux, transfers stay in the workspace. Only `tar` runs there, and
- * only for directories.
+ * On Windows, both directions keep a file or an archive in the workspace, and `cmd.exe` and
+ * `tar` move it to or from its place.
  */
 import { create } from '@bufbuild/protobuf';
 import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdir, mkdtemp, open, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 import {
   ArtifactChangeKind,
   BatchGetDiffRequestSchema,
@@ -46,7 +45,7 @@ import {
   UnavailableError,
   ZeishError,
 } from './errors.js';
-import { Execution, collect, commandSpec, toEvent, type ExecResult } from './exec.js';
+import { Execution, collect, commandSpec, toEvent, type Command, type ExecResult } from './exec.js';
 import { shellQuote } from './shell.js';
 import { CHUNK_BYTES, UPLOAD_WRITE_BYTES } from './spec.js';
 import { packPath, rechunk, unpackTo } from './tar.js';
@@ -59,6 +58,24 @@ const UNPACK = `[ -f "$2" ] || exit ${MISSING}; mkdir -p "$1" && tar -xf "$2" -C
 // tar can finish at the archive end marker before SendInput closes stdin, so keep the
 // reader alive until EOF while preserving extraction failures.
 const UNPACK_STDIN = 'mkdir -p "$1" && tar -xf - -C "$1" && cat >/dev/null';
+
+const IS_FILE = 43; // exit code of FETCH_WINDOWS for a file, which it copies as it is
+// By its full path, because cmd.exe looks for a program in the current folder first.
+const TAR = String.raw`"%SystemRoot%\System32\tar.exe"`;
+// Copies %ZEISH_PATH% to %ZEISH_COPY% in the workspace, where commands start: a directory as
+// an archive, which may be inside that directory. cmd.exe fills in %CD% before it runs the
+// line. pax keeps every file name.
+export const FETCH_WINDOWS =
+  String.raw`if exist "%ZEISH_PATH%\" (cd /d "%ZEISH_PATH%" && ${TAR} --format=pax ` +
+  String.raw`"--exclude=%ZEISH_COPY%" -cf "%CD%\%ZEISH_COPY%" .) ` +
+  String.raw`else if exist "%ZEISH_PATH%" (copy /b /y "%ZEISH_PATH%" "%ZEISH_COPY%" >nul ` +
+  `&& exit ${IS_FILE}) else exit ${MISSING}`;
+// Unpacks %ZEISH_COPY% below %ZEISH_ROOT%. tar would replace a file that is in the way of a
+// folder, so mkdir makes the folder first and fails there.
+export const UNPACK_WINDOWS =
+  String.raw`mkdir "%ZEISH_DIR%" 2>nul & if exist "%ZEISH_DIR%\" ` +
+  `(${TAR} -xPf "%ZEISH_COPY%" -C "%ZEISH_ROOT%") ` +
+  'else (echo cannot create the folder "%ZEISH_DIR%" 1>&2& exit 1)';
 
 export interface FileInfo {
   path: string;
@@ -300,7 +317,7 @@ export class Files {
   /** Copy a local file or directory to a remote path. */
   async upload(local: string, remote: string): Promise<void> {
     const st = await stat(local); // ENOENT surfaces as the native error
-    if (!this.access.isLinux) return this.uploadToWorkspace(local, st.isDirectory(), remote);
+    if (!this.access.isLinux) return this.uploadToWindows(local, remote);
     const trimmed = remote.replace(/\/+$/, '');
     const target = st.isDirectory() ? remote : posix.dirname(trimmed) || '/';
     const pack = () => packPath(local, st.isDirectory() ? '.' : posix.basename(trimmed));
@@ -316,22 +333,27 @@ export class Files {
 
   /** Copy a remote file or directory to a local path. */
   async download(remote: string, local: string): Promise<void> {
-    if (!this.access.isLinux) return this.downloadFromWorkspace(remote, local);
+    if (!this.access.isLinux) return this.downloadFromWindows(remote, local);
     await this.downloadArchive(sink => this.pipeOut(remote, sink), local);
   }
 
-  private async uploadToWorkspace(
-    local: string,
-    isDirectory: boolean,
-    remote: string
-  ): Promise<void> {
-    if (!isDirectory) return this.writeFrom(remote, createReadStream(local));
-    await this.mkdir(remote);
+  private async uploadToWindows(local: string, remote: string): Promise<void> {
+    const path = win32.normalize(remote);
+    const { root } = win32.parse(path);
+    const slashes = (part: string) => part.replaceAll('\\', '/');
+    // The archive names the whole path below the drive.
+    const inside = slashes(path.slice(root.length)).replace(/\/+$/, '') || '.';
     const name = `.zeish-upload-${randomUUID()}.tar`;
+    const env = {
+      ZEISH_DIR: (await stat(local)).isDirectory() ? path : win32.dirname(path),
+      ZEISH_COPY: name,
+      ZEISH_ROOT: slashes(root) || '.',
+    };
     let result: ExecResult;
     try {
-      await this.writeFrom(name, packPath(local, '.'));
-      result = await this.execRun(['tar', '-xf', name, '-C', remote]);
+      await this.writeFrom(name, packPath(await realpath(local), inside));
+      // Without -P, tar refuses to go through a link on the way.
+      result = await this.execRun(UNPACK_WINDOWS, env);
     } finally {
       await this.discard(name);
     }
@@ -342,35 +364,35 @@ export class Files {
     }
   }
 
-  private async downloadFromWorkspace(remote: string, local: string): Promise<void> {
-    const save = async (path: string, sink: (data: Uint8Array) => Promise<void>) => {
-      for await (const chunk of this.readStream(path)) await sink(chunk);
-    };
-    const info = await this.stat(remote).catch((error: unknown) => {
-      if (!(error instanceof NotFoundError)) throw error;
-      throw new PathNotFoundError(`${remote} does not exist in the sandbox`);
-    });
-    if (info.type !== 'directory') {
-      await mkdir(dirname(local), { recursive: true });
-      const file = await open(local, 'w');
-      try {
-        await save(remote, data => file.writeFile(data));
-      } finally {
-        await file.close();
-      }
-      return;
-    }
+  private async downloadFromWindows(remote: string, local: string): Promise<void> {
     const name = `.zeish-download-${randomUUID()}.tar`;
+    const save = async (sink: (data: Uint8Array) => Promise<void>) => {
+      for await (const chunk of this.readStream(name)) await sink(chunk);
+    };
+    const path = win32.normalize(remote);
+    // A separator at the end would make a file look like a folder.
+    const trimmed = path === win32.parse(path).root ? path : path.replace(/\\+$/, '');
     try {
-      // pax keeps every file name. The archive itself may be inside `remote`.
-      const args = ['--format=pax', `--exclude=${name}`, '-cf', name, '-C', remote, '.'];
-      const result = await this.execRun(['tar', ...args]);
+      const result = await this.execRun(FETCH_WINDOWS, { ZEISH_PATH: trimmed, ZEISH_COPY: name });
+      if (result.state === 'exited' && result.exitCode === MISSING) {
+        throw new PathNotFoundError(`${remote} does not exist in the sandbox`);
+      }
+      if (result.state === 'exited' && result.exitCode === IS_FILE) {
+        await mkdir(dirname(local), { recursive: true });
+        const file = await open(local, 'w');
+        try {
+          await save(data => file.writeFile(data));
+        } finally {
+          await file.close();
+        }
+        return;
+      }
       if (!result.ok) {
         throw new ZeishError(
           `download failed (${result.state} ${result.exitCode}): ${result.stderr.trim()}`
         );
       }
-      await this.downloadArchive(sink => save(name, sink), local);
+      await this.downloadArchive(save, local);
     } finally {
       await this.discard(name);
     }
@@ -544,8 +566,8 @@ export class Files {
     }
   }
 
-  private execRun(argv: string[]): Promise<ExecResult> {
-    const spec = commandSpec(argv);
+  private execRun(cmd: Command, env?: Record<string, string>): Promise<ExecResult> {
+    const spec = commandSpec(cmd, { env });
     const access = this.access;
     async function* events() {
       for await (const resp of access.serverStream('exec.run', (plane, o) =>

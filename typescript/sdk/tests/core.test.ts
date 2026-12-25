@@ -52,9 +52,9 @@ afterEach(async () => {
 });
 
 describe('create', () => {
-  test('makes another system ready and refuses what needs Linux', async () => {
-    const sb = await client.sandboxes.create({ template: 'other-system' });
-    expect(sb.info).toMatchObject({ status: 'running', guestOs: 'other' });
+  test('makes Windows ready and refuses what needs Linux', async () => {
+    const sb = await client.sandboxes.create({ template: 'windows' });
+    expect(sb.info).toMatchObject({ status: 'running', guestOs: 'windows' });
     expect((await sb.exec.run('exit 3')).exitCode).toBe(3);
     await sb.files.write('a.txt', 'a');
 
@@ -73,7 +73,7 @@ describe('create', () => {
     expect(opened!.request.payload.value).toMatchObject({ argv: [], shell: '' });
   });
 
-  test('transfers through the workspace of another system', async () => {
+  test('transfers any path on Windows', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'zeish-test-'));
     try {
       const src = join(tmp, 'src');
@@ -91,7 +91,7 @@ describe('create', () => {
       }
       mkdirSync(join(src, 'empty folder'));
 
-      const sb = await client.sandboxes.create({ template: 'other-system' });
+      const sb = await client.sandboxes.create({ template: 'windows' });
       await sb.files.upload(src, 'app');
       // The whole workspace, where the archive is while tar runs.
       await sb.files.download('.', back);
@@ -110,9 +110,23 @@ describe('create', () => {
         PathNotFoundError
       );
 
+      // Outside the workspace, into folders that do not exist yet.
+      const blob = 'sub/deeper/blob.bin';
+      await sb.files.upload(src, `${fake.root}/new/deep`);
+      await sb.files.download(`${fake.root}/new/deep/`, join(tmp, 'far'));
+      expect(readFileSync(join(tmp, 'far', blob)).equals(files[blob]!)).toBe(true);
+      await sb.files.upload(join(src, 'with space.txt'), `${fake.root}/new/one file.txt`);
+      await sb.files.download(`${fake.root}/new/one file.txt`, join(tmp, 'one'));
+      expect(readFileSync(join(tmp, 'one'), 'utf8')).toBe('a');
+      // tar on this computer has no drives, so only the command counts here.
+      await sb.files.upload(src, 'C:\\zeish-no-drive\\x').catch(() => {});
+      expect([...fake.executions.values()].at(-1)!.spec.env.ZEISH_ROOT).toBe('C:/');
+
       writeFileSync(join(src, 'bad'), 'x');
       await sb.files.write('app/bad/file', 'in the way');
       await expect(sb.files.upload(src, 'app')).rejects.toThrow('upload failed');
+      await expect(sb.files.upload(src, 'one.bin')).rejects.toThrow('upload failed');
+      expect((await sb.files.stat('one.bin')).type).toBe('file');
       // No archive is left behind, also after a failure.
       expect((await sb.files.list()).map(f => f.name).sort()).toEqual(['app', 'one.bin']);
     } finally {
@@ -368,7 +382,7 @@ describe('data plane', () => {
       const src = join(tmp, 'src');
       const back = join(tmp, 'back');
       writeFileSync(src, randomBytes(3_000_000));
-      const paths = { 'other-system': 'one.bin', t: `${fake.root}/one.bin` };
+      const paths = { windows: 'one.bin', t: `${fake.root}/one.bin` };
       for (const [template, remote] of Object.entries(paths)) {
         const sb = await client.sandboxes.create({ template });
         await sb.files.upload(src, remote);

@@ -1,6 +1,6 @@
 {
   "name": "@zeish/sdk",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "TypeScript SDK for Zeish microVM sandboxes",
   "license": "Apache-2.0",
   "homepage": "https://zei.sh",

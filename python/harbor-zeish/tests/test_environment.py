@@ -2,7 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy
+from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy, TaskOS
 from harbor.models.trial.paths import TrialPaths
 from harbor_zeish import environment as provider
 from harbor_zeish.environment import ZeishEnvironment
@@ -138,6 +138,43 @@ async def test_exec_preserves_harbor_user_and_phase_environment(tmp_path: Path) 
         "CALL_VALUE": "call",
         "PHASE_VALUE": "agent",
     }
+
+
+@pytest.mark.asyncio
+async def test_windows_tasks_get_their_log_folders_and_no_linux_user(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls: list[tuple[object, dict[str, object]]] = []
+
+    class FakeSandbox:
+        class exec:
+            @staticmethod
+            async def run(command, **kwargs):
+                calls.append((command, kwargs))
+                return SDKExecResult(exit_code=0, state="exited")
+
+    class FakeSandboxes:
+        async def create(self, **kwargs):
+            return FakeSandbox()
+
+    monkeypatch.setattr(
+        provider, "AsyncZeish", lambda: SimpleNamespace(sandboxes=FakeSandboxes())
+    )
+    environment = make_environment(
+        tmp_path, template="tmpl_win", task_env_config=EnvironmentConfig(os=TaskOS.WINDOWS)
+    )
+
+    await environment.start()
+    await environment.exec("ver", user="root")
+
+    command, kwargs = calls[0]
+    # One command for each folder, so a folder that is there does not hide the next one.
+    one = r'(if not exist "C:\logs\verifier\" mkdir "C:\logs\verifier")'
+    assert one in command.split(" & ") and "install" not in command
+    empty = environment._empty_dirs_command([r"C:\a", r"C:\b"])
+    assert empty.count("(") == empty.count(")") and ") & (if exist" in empty
+    assert kwargs == {}
+    assert calls[1][0] == "ver" and calls[1][1]["user"] is None
 
 
 @pytest.mark.parametrize(

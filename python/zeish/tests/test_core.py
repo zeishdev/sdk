@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -285,12 +286,12 @@ async def test_create_is_retried_with_one_idempotency_key(fake: FakeBackend) -> 
         assert len(fake.sandboxes) == 1
 
 
-async def test_another_system_becomes_ready_and_refuses_what_needs_linux(
+async def test_windows_becomes_ready_and_refuses_what_needs_linux(
     fake: FakeBackend,
 ) -> None:
     async with _client(fake) as z:
-        sb = await z.sandboxes.create(template="other-system")
-        assert (sb.info.status, sb.info.guest_os) == ("running", "other")
+        sb = await z.sandboxes.create(template="windows")
+        assert (sb.info.status, sb.info.guest_os) == ("running", "windows")
         assert (await sb.exec.run("exit 3")).exit_code == 3
         await sb.files.write("a.txt", b"a")
 
@@ -306,7 +307,7 @@ async def test_another_system_becomes_ready_and_refuses_what_needs_linux(
         assert (list(sent.argv), sent.shell) == ([], "")
 
 
-async def test_another_system_transfers_through_the_workspace(
+async def test_windows_transfers_any_path(
     fake: FakeBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("zeish._files.UPLOAD_WRITE_BYTES", 1 << 20)
@@ -319,7 +320,7 @@ async def test_another_system_transfers_through_the_workspace(
     (src / "empty folder").mkdir()
 
     async with _client(fake) as z:
-        sb = await z.sandboxes.create(template="other-system")
+        sb = await z.sandboxes.create(template="windows")
         await sb.files.upload(src, "app")
         # The whole workspace, where the archive is while tar runs.
         await sb.files.download(".", back)
@@ -339,10 +340,28 @@ async def test_another_system_transfers_through_the_workspace(
         with pytest.raises(FileNotFoundError):
             await sb.files.download("missing", tmp_path / "missing")
 
+        # Outside the workspace, into folders that do not exist yet.
+        far = f"{fake.root}/new/deep"
+        await sb.files.upload(src, far)
+        await sb.files.download(far, tmp_path / "far")
+        assert (tmp_path / "far/sub/deeper/blob.bin").read_bytes() == (
+            contents["sub/deeper/blob.bin"]
+        )
+        await sb.files.upload(src / "with space.txt", f"{fake.root}/new/one file.txt")
+        await sb.files.download(f"{fake.root}/new/one file.txt", tmp_path / "one")
+        assert (tmp_path / "one").read_bytes() == b"a"
+        # tar on this computer has no drives, so only the command counts here.
+        with contextlib.suppress(zeish.ZeishError):
+            await sb.files.upload(src, "C:\\zeish-no-drive\\x")
+        assert list(fake.executions.values())[-1].spec.env["ZEISH_ROOT"] == "C:/"
+
         (src / "bad").write_bytes(b"x")
         await sb.files.write("app/bad/file", b"in the way")
         with pytest.raises(zeish.ZeishError, match="upload failed"):
             await sb.files.upload(src, "app")
+        with pytest.raises(zeish.ZeishError, match="upload failed"):
+            await sb.files.upload(src, "one.bin")
+        assert await sb.files.read("one.bin") == contents["sub/deeper/blob.bin"]
         # No archive is left behind, also after a failure.
         assert sorted(f.name for f in await sb.files.list()) == ["app", "one.bin"]
 

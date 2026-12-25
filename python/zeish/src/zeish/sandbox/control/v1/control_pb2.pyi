@@ -427,7 +427,7 @@ class ListSandboxesResponse(_message.Message):
     def __init__(self, sandboxes: _Optional[_Iterable[_Union[Sandbox, _Mapping]]] = ..., next_cursor: _Optional[str] = ...) -> None: ...
 
 class UpdateSandboxRequest(_message.Message):
-    __slots__ = ("id", "name", "template_id", "region", "cpu", "memory", "network_id", "clear_network_id", "volume_ids", "set_volume_ids", "labels", "set_labels", "session")
+    __slots__ = ("id", "name", "template_id", "region", "cpu", "memory", "network_id", "clear_network_id", "volume_ids", "set_volume_ids", "labels", "set_labels", "session", "allow_machine_replacement")
     class LabelsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -448,6 +448,7 @@ class UpdateSandboxRequest(_message.Message):
     LABELS_FIELD_NUMBER: _ClassVar[int]
     SET_LABELS_FIELD_NUMBER: _ClassVar[int]
     SESSION_FIELD_NUMBER: _ClassVar[int]
+    ALLOW_MACHINE_REPLACEMENT_FIELD_NUMBER: _ClassVar[int]
     id: str
     name: str
     template_id: str
@@ -461,7 +462,8 @@ class UpdateSandboxRequest(_message.Message):
     labels: _containers.ScalarMap[str, str]
     set_labels: bool
     session: _context_pb2.SessionContext
-    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., template_id: _Optional[str] = ..., region: _Optional[str] = ..., cpu: _Optional[int] = ..., memory: _Optional[int] = ..., network_id: _Optional[str] = ..., clear_network_id: _Optional[bool] = ..., volume_ids: _Optional[_Iterable[str]] = ..., set_volume_ids: _Optional[bool] = ..., labels: _Optional[_Mapping[str, str]] = ..., set_labels: _Optional[bool] = ..., session: _Optional[_Union[_context_pb2.SessionContext, _Mapping]] = ...) -> None: ...
+    allow_machine_replacement: bool
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., template_id: _Optional[str] = ..., region: _Optional[str] = ..., cpu: _Optional[int] = ..., memory: _Optional[int] = ..., network_id: _Optional[str] = ..., clear_network_id: _Optional[bool] = ..., volume_ids: _Optional[_Iterable[str]] = ..., set_volume_ids: _Optional[bool] = ..., labels: _Optional[_Mapping[str, str]] = ..., set_labels: _Optional[bool] = ..., session: _Optional[_Union[_context_pb2.SessionContext, _Mapping]] = ..., allow_machine_replacement: _Optional[bool] = ...) -> None: ...
 
 class UpdateSandboxResponse(_message.Message):
     __slots__ = ("sandbox",)
