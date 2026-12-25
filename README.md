@@ -7,21 +7,15 @@ SDKs for [Zeish](https://zei.sh) microVM sandboxes.
 | `zeish`           | Python SDK, async and sync                                                | [`python/zeish`](python/zeish)               |
 | `@zeish/sdk`      | TypeScript SDK (Node 20 or later), async                                  | [`typescript/sdk`](typescript/sdk)           |
 | `harbor-zeish`    | [Harbor](https://github.com/harbor-framework/harbor) environment provider | [`python/harbor-zeish`](python/harbor-zeish) |
+| Shared base       | API, defaults, errors and retry rules every client is generated from      | [`spec`](spec)                               |
 | Conformance suite | Behaviour every Zeish SDK must share                                      | [`conformance`](conformance)                 |
 
 ## Install
 
-The packages are not on PyPI or npm yet. Install from this repository (Python 3.10 or later):
-
 ```bash
-pip install "zeish @ git+https://github.com/zeishdev/sdk#subdirectory=python/zeish"
-```
-
-The TypeScript SDK is built from source (Node 20 or later):
-
-```bash
-git clone https://github.com/zeishdev/sdk && cd sdk/typescript/sdk
-npm ci && npm run build
+pip install zeish          # Python 3.10 or later
+npm install @zeish/sdk     # Node 20 or later
+pip install harbor-zeish   # Harbor provider, Python 3.12 or later
 ```
 
 The [changelog](CHANGELOG.md) lists what changed in each version.

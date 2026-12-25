@@ -32,6 +32,7 @@ Every exception derives from `zeish.ZeishError` and has `code` and `message`.
 | --- | --- |
 | `AuthError` | Missing, invalid or insufficient credentials |
 | `NotFoundError` | The sandbox, snapshot, template or path does not exist |
+| `PathNotFoundError` | The path to download does not exist; also a `FileNotFoundError` |
 | `InvalidRequestError` | Bad arguments, or the resource is in the wrong state |
 | `RateLimitedError` | A rate, concurrency or quota limit was reached |
 | `UnavailableError` | A temporary failure that outlasted the retries |

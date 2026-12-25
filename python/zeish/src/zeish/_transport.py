@@ -16,7 +16,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, TypeVar
 from urllib.parse import urlsplit
 
-from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from connectrpc.protocol import ProtocolType
 from pyqwest import Client as HTTPClient
@@ -24,6 +23,7 @@ from pyqwest import HTTPTransport, HTTPVersion
 
 from zeish._config import ClientOptions
 from zeish._errors import translate
+from zeish._spec import RETRY_CODES, RETRY_KEYED, RETRY_SAFE
 from zeish.cloud.control.v1.audit_connect import AuditServiceClient
 from zeish.cloud.control.v1.auth_connect import AuthServiceClient
 from zeish.cloud.control.v1.billing_connect import BillingServiceClient
@@ -47,7 +47,7 @@ from zeish.sandbox.exec.v1.exec_connect import ExecServiceClient
 
 T = TypeVar("T")
 
-_RETRYABLE = {Code.UNAVAILABLE, Code.RESOURCE_EXHAUSTED, Code.DEADLINE_EXCEEDED}
+_REPEATABLE = RETRY_SAFE | RETRY_KEYED
 
 
 class DataPlane(Protocol):
@@ -178,22 +178,24 @@ async def call(
     fn: Callable[[], Awaitable[T]],
     options: ClientOptions,
     *,
-    idempotent: bool,
     context: str,
+    retry: bool = True,
 ) -> T:
     """Run one unary call with the SDK retry policy; raise translated errors.
 
-    Only idempotent calls (reads, and mutations that carry an idempotency key) are
-    retried: a lost response to a non-idempotent mutation could otherwise run it twice.
+    ``context`` names the RPC, and ``sdks/spec/spec.json`` says which RPCs are safe to
+    repeat: a lost response to any other could make it run twice. ``retry=False`` is for a
+    request that makes an otherwise safe RPC unsafe.
     """
     policy = options.retry
+    retry = retry and context in _REPEATABLE
     attempt = 0
     while True:
         try:
             return await fn()
         except ConnectError as err:
             attempt += 1
-            if not idempotent or err.code not in _RETRYABLE or attempt >= policy.attempts:
+            if not retry or err.code.value not in RETRY_CODES or attempt >= policy.attempts:
                 raise translate(err, context) from err
             await asyncio.sleep(backoff(attempt, options))
 

@@ -2,6 +2,10 @@
 
 Harbor's `BaseEnvironment` provider backed by the `zeish` Python SDK.
 
+```bash
+pip install harbor-zeish   # Python 3.12 or later
+```
+
 ## Local setup
 
 For a local or development run, set `ZEISH_API_URL` to the Cloud API origin and

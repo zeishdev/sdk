@@ -28,7 +28,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
-from zeish._errors import InvalidRequestError, NotFoundError, UnavailableError, ZeishError
+from zeish._errors import (
+    InvalidRequestError,
+    NotFoundError,
+    PathNotFoundError,
+    UnavailableError,
+    ZeishError,
+)
 from zeish._exec import (
     AsyncExecution,
     ExecResult,
@@ -38,16 +44,14 @@ from zeish._exec import (
     command_spec,
     to_event,
 )
+from zeish._spec import CHUNK_BYTES, UPLOAD_WRITE_BYTES
 from zeish.sandbox.data.v1 import data_pb2 as dpb
 from zeish.sandbox.exec.v1 import exec_pb2 as epb
 
 if TYPE_CHECKING:
     from zeish._sandbox import _DataAccess
 
-CHUNK = 1 << 20
 _SPOOL = 8 << 20
-# sandboxd holds one write in memory and refuses more than 64 MiB.
-_WRITE = 16 << 20
 _MISSING = 44  # exit code the scripts use for a missing path
 
 # $1 = target directory, $2 = archive in the workspace, where commands start. Extracting as
@@ -151,6 +155,10 @@ class AsyncFiles:
                 out += chunk
         return bytes(out)
 
+    async def read_text(self, path: str) -> str:
+        """A workspace file decoded as UTF-8."""
+        return (await self.read(path)).decode("utf-8", errors="replace")
+
     async def read_stream(self, path: str) -> AsyncGenerator[bytes, None]:
         req = dpb.ReadFileStreamRequest(path=path)
         async with aclosing(self._access.server_stream("data", "read_file_stream", req)) as resps:
@@ -167,13 +175,13 @@ class AsyncFiles:
         self, path: str, data: bytes, *, mode: int = 0, append: bool = False
     ) -> FileInfo:
         async def chunks() -> AsyncIterator[dpb.WriteFileStreamRequest]:
-            for off in range(0, max(len(data), 1), CHUNK):
-                piece = data[off : off + CHUNK]
+            for off in range(0, max(len(data), 1), CHUNK_BYTES):
+                piece = data[off : off + CHUNK_BYTES]
                 yield dpb.WriteFileStreamRequest(
                     path=path,
                     data=piece,
                     offset=off,
-                    eof=off + CHUNK >= len(data),
+                    eof=off + CHUNK_BYTES >= len(data),
                     create_parents=True,
                     append=append,
                     mode=mode,
@@ -187,14 +195,11 @@ class AsyncFiles:
             "data",
             "list_directory",
             dpb.ListDirectoryRequest(path=path, recursive=recursive),
-            idempotent=True,
         )
         return [_info(m) for m in resp.entries]
 
     async def stat(self, path: str) -> FileInfo:
-        resp = await self._access.unary(
-            "data", "stat_path", dpb.StatPathRequest(path=path), idempotent=True
-        )
+        resp = await self._access.unary("data", "stat_path", dpb.StatPathRequest(path=path))
         return _info(resp.metadata)
 
     async def rename(self, source: str, destination: str, *, overwrite: bool = False) -> FileInfo:
@@ -205,7 +210,6 @@ class AsyncFiles:
             dpb.RenamePathRequest(
                 source_path=source, destination_path=destination, overwrite=overwrite
             ),
-            idempotent=False,
         )
         return _info(resp.metadata)
 
@@ -216,7 +220,6 @@ class AsyncFiles:
             "data",
             "get_workspace_changes_hash",
             dpb.GetWorkspaceChangesHashRequest(path=path),
-            idempotent=True,
         )
         return WorkspaceHash(resp.hash, resp.file_count)
 
@@ -227,7 +230,7 @@ class AsyncFiles:
             "data",
             "get_diff",
             dpb.GetDiffRequest(path=path, refresh_baseline=refresh_baseline),
-            idempotent=not refresh_baseline,
+            retry=not refresh_baseline,
         )
         return _diff(resp)
 
@@ -238,7 +241,7 @@ class AsyncFiles:
             "data",
             "batch_get_diff",
             dpb.BatchGetDiffRequest(paths=paths, refresh_baseline=refresh_baseline),
-            idempotent=not refresh_baseline,
+            retry=not refresh_baseline,
         )
         return {path: _diff(result) for path, result in resp.results.items()}
 
@@ -254,7 +257,6 @@ class AsyncFiles:
             "data",
             "make_directory",
             dpb.MakeDirectoryRequest(path=path, parents=True),
-            idempotent=True,
         )
         return _info(resp.metadata)
 
@@ -263,7 +265,6 @@ class AsyncFiles:
             "data",
             "remove_path",
             dpb.RemovePathRequest(path=path, recursive=recursive),
-            idempotent=True,
         )
         return resp.removed
 
@@ -327,7 +328,7 @@ class AsyncFiles:
         try:
             info = await self.stat(remote)
         except NotFoundError as err:
-            raise FileNotFoundError(f"{remote} does not exist in the sandbox") from err
+            raise PathNotFoundError(f"{remote} does not exist in the sandbox") from err
         if info.type != "directory":
             dest.parent.mkdir(parents=True, exist_ok=True)
             with await asyncio.to_thread(open, dest, "wb") as file:
@@ -373,22 +374,20 @@ class AsyncFiles:
         """Write a workspace file of any size and check that all of it arrived."""
         sent = 0
         while True:
-            data = await asyncio.to_thread(src.read, _WRITE)
+            data = await asyncio.to_thread(src.read, UPLOAD_WRITE_BYTES)
             info = await self._write(path, data, mode=mode, append=sent > 0)
             sent += len(data)
             if info.size != sent:
                 raise ZeishError(f"{path} has {info.size} bytes after writing {sent}")
-            if len(data) < _WRITE:
+            if len(data) < UPLOAD_WRITE_BYTES:
                 return
 
     async def _pipe_in(self, argv: list[str], src: IO[bytes]) -> ExecResult:
         """Run ``argv`` with stdin sent through the detached execution RPCs."""
-        start = await self._access.unary(
-            "exec", "start", epb.StartRequest(spec=command_spec(argv)), idempotent=False
-        )
+        start = await self._access.unary("exec", "start", epb.StartRequest(spec=command_spec(argv)))
         execution = AsyncExecution(self._access, start.execution.execution_id)
         try:
-            while chunk := src.read(CHUNK):
+            while chunk := src.read(CHUNK_BYTES):
                 await execution.send_input(chunk)
             await execution.close_stdin()
         except InvalidRequestError:
@@ -438,7 +437,7 @@ class AsyncFiles:
         try:
             result = await self._exec_run(["sh", "-c", pack_script])
             if result.state == "exited" and result.exit_code == _MISSING:
-                raise FileNotFoundError(f"{remote} does not exist in the sandbox")
+                raise PathNotFoundError(f"{remote} does not exist in the sandbox")
             if not result.ok:
                 raise ZeishError(
                     f"download pack failed ({result.state} {result.exit_code}): "
@@ -449,9 +448,9 @@ class AsyncFiles:
             if not size_result.ok or size_result.truncated:
                 raise UnavailableError("could not read the packed archive size")
             size = int(size_result.stdout.strip())
-            for offset in range(0, size, CHUNK):
+            for offset in range(0, size, CHUNK_BYTES):
                 chunk_script = (
-                    f"dd if={quoted_archive} bs={CHUNK} skip={offset // CHUNK} count=1 "
+                    f"dd if={quoted_archive} bs={CHUNK_BYTES} skip={offset // CHUNK_BYTES} count=1 "
                     "2>/dev/null | base64 | tr -d '\\r\\n'"
                 )
                 chunk_result = await self._exec_run(["sh", "-c", chunk_script])
@@ -465,7 +464,7 @@ class AsyncFiles:
                     raise UnavailableError(
                         f"download chunk at offset {offset} was not valid base64"
                     ) from err
-                expected = min(CHUNK, size - offset)
+                expected = min(CHUNK_BYTES, size - offset)
                 if len(data) != expected:
                     raise UnavailableError(
                         f"download chunk at offset {offset} contained {len(data)} bytes; "
@@ -547,7 +546,7 @@ class AsyncArtifacts:
     async def list(self, path: str = "") -> list[FileInfo]:
         """Files of a workspace subtree (empty path: the whole workspace)."""
         resp = await self._access.unary(
-            "data", "list_artifacts", dpb.ListArtifactsRequest(path=path), idempotent=True
+            "data", "list_artifacts", dpb.ListArtifactsRequest(path=path)
         )
         return [_info(m) for m in resp.entries]
 
@@ -557,7 +556,6 @@ class AsyncArtifacts:
             "data",
             "persist_artifacts",
             dpb.PersistArtifactsRequest(name=name, paths=paths or []),
-            idempotent=False,
         )
         return ArtifactArchive(resp.archive_path, resp.size_bytes, resp.sha256)
 
@@ -567,13 +565,12 @@ class AsyncArtifacts:
             "data",
             "restore_artifacts",
             dpb.RestoreArtifactsRequest(name=name, destination=destination),
-            idempotent=False,
         )
         return resp.file_count
 
     async def stored(self) -> list[StoredArtifact]:
         resp = await self._access.unary(
-            "data", "list_stored_artifacts", dpb.ListStoredArtifactsRequest(), idempotent=True
+            "data", "list_stored_artifacts", dpb.ListStoredArtifactsRequest()
         )
         return [
             StoredArtifact(a.name, a.size_bytes, a.created_at_unix_ms, a.sha256)

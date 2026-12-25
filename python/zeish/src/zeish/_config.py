@@ -12,16 +12,19 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_API_URL = "https://api.zei.sh"
+from zeish import _spec
+from zeish._version import VERSION
+
+DEFAULT_API_URL = _spec.API_URL
 
 
 @dataclass(frozen=True)
 class RetryPolicy:
     """Exponential backoff with full jitter for unary calls."""
 
-    attempts: int = 4
-    initial_backoff: float = 0.2
-    max_backoff: float = 5.0
+    attempts: int = _spec.RETRY_ATTEMPTS
+    initial_backoff: float = _spec.RETRY_INITIAL_BACKOFF
+    max_backoff: float = _spec.RETRY_MAX_BACKOFF
 
 
 @dataclass(frozen=True)
@@ -33,9 +36,9 @@ class ClientOptions:
     # PEM CA bundle for a data plane served with a private certificate (dev fleets).
     sandbox_rpc_ca: bytes | None = None
     # How long create()/get(wait=True)/clone() wait for a sandbox to become usable.
-    ready_timeout: float = 300.0
+    ready_timeout: float = _spec.READY_TIMEOUT
     # Per-RPC deadline for unary control-plane calls.
-    request_timeout: float = 60.0
+    request_timeout: float = _spec.REQUEST_TIMEOUT
     retry: RetryPolicy = field(default_factory=RetryPolicy)
 
     @classmethod
@@ -50,19 +53,19 @@ class ClientOptions:
         if api_key and bearer_token:
             raise ValueError("Pass either api_key= or bearer_token=, not both")
         if not api_key and not bearer_token:
-            api_key = os.environ.get("ZEISH_API_KEY") or _env_file_key()
+            api_key = os.environ.get(_spec.ENV_API_KEY) or _env_file_key()
             if not api_key:
-                bearer_token = os.environ.get("ZEISH_ACCESS_TOKEN")
+                bearer_token = os.environ.get(_spec.ENV_ACCESS_TOKEN)
         if not api_key and not bearer_token:
             raise ValueError(
                 "No Zeish credentials: pass api_key= or bearer_token=, set "
                 "ZEISH_API_KEY, or add ZEISH_API_KEY=... to ~/.config/zeish.env"
             )
         ca = overrides.pop("sandbox_rpc_ca", None)
-        ca_path = os.environ.get("ZEISH_SANDBOX_RPC_CA")
+        ca_path = os.environ.get(_spec.ENV_SANDBOX_RPC_CA)
         if ca is None and ca_path:
             ca = Path(ca_path).read_bytes()
-        url = (api_url or os.environ.get("ZEISH_API_URL") or DEFAULT_API_URL).rstrip("/")
+        url = (api_url or os.environ.get(_spec.ENV_API_URL) or DEFAULT_API_URL).rstrip("/")
         return cls(
             api_url=url,
             api_key=api_key,
@@ -72,9 +75,10 @@ class ClientOptions:
         )
 
     def auth_headers(self) -> dict[str, str]:
+        client = f"python/{VERSION}"
         if self.api_key:
-            return {"x-api-key": self.api_key, "x-zeish-client": "python"}
-        return {"authorization": f"Bearer {self.bearer_token}", "x-zeish-client": "python"}
+            return {"x-api-key": self.api_key, "x-zeish-client": client}
+        return {"authorization": f"Bearer {self.bearer_token}", "x-zeish-client": client}
 
 
 def _env_file_key() -> str | None:

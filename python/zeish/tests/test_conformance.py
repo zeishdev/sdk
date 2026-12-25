@@ -25,7 +25,7 @@ SCENARIOS = Path(__file__).resolve().parents[2].parent / "conformance" / "scenar
 TARGET = os.environ.get("ZEISH_CONFORMANCE_TARGET", "fake")
 ERRORS = {
     "not_found": zeish.NotFoundError,
-    "file_not_found": FileNotFoundError,
+    "file_not_found": zeish.PathNotFoundError,
     "not_supported": zeish.NotSupportedError,
     "unavailable": zeish.UnavailableError,
     "invalid_argument": zeish.InvalidRequestError,

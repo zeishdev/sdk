@@ -242,27 +242,19 @@ export class Desktop {
     return new Desktop(this.access, ownerToken);
   }
 
-  private call<T>(
-    label: string,
-    fn: (plane: DataPlane, o: CallOptions) => Promise<T>,
-    options: { idempotent: boolean }
-  ): Promise<T> {
+  private call<T>(label: string, fn: (plane: DataPlane, o: CallOptions) => Promise<T>): Promise<T> {
     return this.access.unary(label, fn, {
-      idempotent: options.idempotent,
       desktop: true,
       headers: this.ownerToken ? { 'x-zeish-window-owner': this.ownerToken } : undefined,
     });
   }
 
   async capabilities(display = 'd1'): Promise<DesktopCapabilities> {
-    const r = await this.call(
-      'desktop.get_desktop_capabilities',
-      (plane, o) =>
-        plane.desktop.getDesktopCapabilities(
-          create(GetDesktopCapabilitiesRequestSchema, { display }),
-          o
-        ),
-      { idempotent: true }
+    const r = await this.call('desktop.get_desktop_capabilities', (plane, o) =>
+      plane.desktop.getDesktopCapabilities(
+        create(GetDesktopCapabilitiesRequestSchema, { display }),
+        o
+      )
     );
     return {
       displayAvailable: r.displayAvailable,
@@ -293,10 +285,8 @@ export class Desktop {
       description: options.description ?? '',
       bindUnmappedCharacters: options.bindUnmappedCharacters ?? false,
     });
-    const r = await this.call(
-      'desktop.perform_actions',
-      (plane, o) => plane.desktop.performActions(req, o),
-      { idempotent: false }
+    const r = await this.call('desktop.perform_actions', (plane, o) =>
+      plane.desktop.performActions(req, o)
     );
     return {
       screenshot: r.screenshot ? screenshotOf(r.screenshot) : undefined,
@@ -311,39 +301,29 @@ export class Desktop {
   }
 
   async screenshot(display = 'd1'): Promise<DesktopScreenshot> {
-    const r = await this.call(
-      'desktop.screenshot',
-      (plane, o) => plane.desktop.screenshot(create(ScreenshotRequestSchema, { display }), o),
-      { idempotent: true }
+    const r = await this.call('desktop.screenshot', (plane, o) =>
+      plane.desktop.screenshot(create(ScreenshotRequestSchema, { display }), o)
     );
     return screenshotOf(r.screenshot!);
   }
 
   async cursorPosition(display = 'd1'): Promise<[number, number]> {
-    const r = await this.call(
-      'desktop.get_cursor_position',
-      (plane, o) =>
-        plane.desktop.getCursorPosition(create(GetCursorPositionRequestSchema, { display }), o),
-      { idempotent: true }
+    const r = await this.call('desktop.get_cursor_position', (plane, o) =>
+      plane.desktop.getCursorPosition(create(GetCursorPositionRequestSchema, { display }), o)
     );
     return [r.cursorPosition?.x ?? 0, r.cursorPosition?.y ?? 0];
   }
 
   async getClipboard(display = 'd1'): Promise<string> {
-    const r = await this.call(
-      'desktop.get_clipboard',
-      (plane, o) => plane.desktop.getClipboard(create(GetClipboardRequestSchema, { display }), o),
-      { idempotent: true }
+    const r = await this.call('desktop.get_clipboard', (plane, o) =>
+      plane.desktop.getClipboard(create(GetClipboardRequestSchema, { display }), o)
     );
     return r.text;
   }
 
   async setClipboard(text: string, display = 'd1'): Promise<void> {
-    await this.call(
-      'desktop.set_clipboard',
-      (plane, o) =>
-        plane.desktop.setClipboard(create(SetClipboardRequestSchema, { display, text }), o),
-      { idempotent: true }
+    await this.call('desktop.set_clipboard', (plane, o) =>
+      plane.desktop.setClipboard(create(SetClipboardRequestSchema, { display, text }), o)
     );
   }
 
@@ -352,64 +332,50 @@ export class Desktop {
     options: { scope?: string; ownerToken?: string; viewport?: [number, number] } = {}
   ): Promise<DesktopSession> {
     const [viewportWidth, viewportHeight] = options.viewport ?? [0, 0];
-    const r = await this.call(
-      'desktop.open_desktop_session',
-      (plane, o) =>
-        plane.desktop.openDesktopSession(
-          create(OpenDesktopSessionRequestSchema, {
-            scope: options.scope ?? '',
-            ownerToken: options.ownerToken ?? '',
-            viewportWidth,
-            viewportHeight,
-          }),
-          o
-        ),
-      { idempotent: false }
+    const r = await this.call('desktop.open_desktop_session', (plane, o) =>
+      plane.desktop.openDesktopSession(
+        create(OpenDesktopSessionRequestSchema, {
+          scope: options.scope ?? '',
+          ownerToken: options.ownerToken ?? '',
+          viewportWidth,
+          viewportHeight,
+        }),
+        o
+      )
     );
     return sessionOf(r.session);
   }
 
   async getSession(display: string): Promise<DesktopSession> {
-    const r = await this.call(
-      'desktop.get_desktop_session',
-      (plane, o) =>
-        plane.desktop.getDesktopSession(create(GetDesktopSessionRequestSchema, { display }), o),
-      { idempotent: true }
+    const r = await this.call('desktop.get_desktop_session', (plane, o) =>
+      plane.desktop.getDesktopSession(create(GetDesktopSessionRequestSchema, { display }), o)
     );
     return sessionOf(r.session);
   }
 
   async sessions(): Promise<DesktopSession[]> {
-    const r = await this.call(
-      'desktop.list_desktop_sessions',
-      (plane, o) => plane.desktop.listDesktopSessions(create(ListDesktopSessionsRequestSchema), o),
-      { idempotent: true }
+    const r = await this.call('desktop.list_desktop_sessions', (plane, o) =>
+      plane.desktop.listDesktopSessions(create(ListDesktopSessionsRequestSchema), o)
     );
     return r.sessions.map(sessionOf);
   }
 
   async closeSession(display: string, options: { ownerToken?: string } = {}): Promise<void> {
-    await this.call(
-      'desktop.close_desktop_session',
-      (plane, o) =>
-        plane.desktop.closeDesktopSession(
-          create(CloseDesktopSessionRequestSchema, {
-            display,
-            ownerToken: options.ownerToken ?? '',
-          }),
-          o
-        ),
-      { idempotent: true }
+    await this.call('desktop.close_desktop_session', (plane, o) =>
+      plane.desktop.closeDesktopSession(
+        create(CloseDesktopSessionRequestSchema, {
+          display,
+          ownerToken: options.ownerToken ?? '',
+        }),
+        o
+      )
     );
   }
 
   /** Start Chrome on the display and wait until its DevTools endpoint answers. */
   async prepareBrowser(display = 'd1'): Promise<BrowserStatus> {
-    const r = await this.call(
-      'desktop.prepare_browser',
-      (plane, o) =>
-        plane.desktop.prepareBrowser(create(PrepareBrowserRequestSchema, { display }), o),
-      { idempotent: false }
+    const r = await this.call('desktop.prepare_browser', (plane, o) =>
+      plane.desktop.prepareBrowser(create(PrepareBrowserRequestSchema, { display }), o)
     );
     return {
       running: true,
@@ -422,10 +388,8 @@ export class Desktop {
   }
 
   async newWindow(url = '', display = 'd1'): Promise<BrowserStatus> {
-    const r = await this.call(
-      'desktop.new_window',
-      (plane, o) => plane.desktop.newWindow(create(NewWindowRequestSchema, { display, url }), o),
-      { idempotent: false }
+    const r = await this.call('desktop.new_window', (plane, o) =>
+      plane.desktop.newWindow(create(NewWindowRequestSchema, { display, url }), o)
     );
     return {
       running: true,
@@ -439,21 +403,15 @@ export class Desktop {
 
   /** Open `url` in the browser; returns the DevTools target id. */
   async navigate(url: string, display = 'd1'): Promise<string> {
-    const r = await this.call(
-      'desktop.navigate_url',
-      (plane, o) =>
-        plane.desktop.navigateUrl(create(NavigateUrlRequestSchema, { display, url }), o),
-      { idempotent: false }
+    const r = await this.call('desktop.navigate_url', (plane, o) =>
+      plane.desktop.navigateUrl(create(NavigateUrlRequestSchema, { display, url }), o)
     );
     return r.targetId;
   }
 
   async browserStatus(display = 'd1'): Promise<BrowserStatus> {
-    const r = await this.call(
-      'desktop.get_browser_status',
-      (plane, o) =>
-        plane.desktop.getBrowserStatus(create(GetBrowserStatusRequestSchema, { display }), o),
-      { idempotent: true }
+    const r = await this.call('desktop.get_browser_status', (plane, o) =>
+      plane.desktop.getBrowserStatus(create(GetBrowserStatusRequestSchema, { display }), o)
     );
     return {
       running: r.running,
@@ -466,10 +424,8 @@ export class Desktop {
   }
 
   async closeBrowser(display = 'd1'): Promise<void> {
-    await this.call(
-      'desktop.close_browser',
-      (plane, o) => plane.desktop.closeBrowser(create(CloseBrowserRequestSchema, { display }), o),
-      { idempotent: true }
+    await this.call('desktop.close_browser', (plane, o) =>
+      plane.desktop.closeBrowser(create(CloseBrowserRequestSchema, { display }), o)
     );
   }
 }

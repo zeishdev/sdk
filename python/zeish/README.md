@@ -4,7 +4,7 @@ Python SDK for [Zeish](https://zei.sh) microVM sandboxes. Async and sync clients
 Python 3.10 or later.
 
 ```bash
-pip install "zeish @ git+https://github.com/zeishdev/sdk#subdirectory=python/zeish"
+pip install zeish
 ```
 
 ```python

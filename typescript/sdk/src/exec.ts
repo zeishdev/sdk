@@ -30,6 +30,7 @@ import {
 import type { DataAccess } from './data-access.js';
 import { InvalidRequestError, RateLimitedError, UnavailableError, ZeishError } from './errors.js';
 import { shellJoin, shellQuote } from './shell.js';
+import { EXEC_WAIT_STEP_MS, STDIN_MAX_BYTES, STDIN_MIN_BYTES, STDIN_STALL_MS } from './spec.js';
 
 export type ExecState =
   'running' | 'exited' | 'signaled' | 'timed_out' | 'failed_to_start' | 'unknown';
@@ -61,11 +62,6 @@ const SIGNALS: Record<SignalName, Signal> = {
   quit: Signal.QUIT,
 };
 
-// A command's stdin is a pipe that usually holds 64 KiB, and the sandbox takes only what fits.
-const STDIN_MIN = 64 << 10;
-const STDIN_MAX = 1 << 20;
-// How long a command may leave its stdin full before sending fails.
-const STDIN_STALL_MS = 300_000;
 const decoder = new TextDecoder('utf-8');
 
 export class ExecResult {
@@ -425,10 +421,8 @@ export class Exec {
   async start(cmd: Command, options: StartOptions = {}): Promise<Execution> {
     const { stdin, ...rest } = options;
     const spec = this.spec(cmd, rest);
-    const resp = await this.access.unary(
-      'exec.start',
-      (plane, o) => plane.exec.start(create(StartRequestSchema, { spec }), o),
-      { idempotent: false }
+    const resp = await this.access.unary('exec.start', (plane, o) =>
+      plane.exec.start(create(StartRequestSchema, { spec }), o)
     );
     const execution = new Execution(this.access, resp.execution!.executionId);
     if (stdin !== undefined) {
@@ -448,17 +442,14 @@ export class Exec {
   }
 
   async list(options: { runningOnly?: boolean; label?: string } = {}): Promise<ExecResult[]> {
-    const resp = await this.access.unary(
-      'exec.list',
-      (plane, o) =>
-        plane.exec.list(
-          create(ListRequestSchema, {
-            runningOnly: options.runningOnly ?? false,
-            label: options.label ?? '',
-          }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.access.unary('exec.list', (plane, o) =>
+      plane.exec.list(
+        create(ListRequestSchema, {
+          runningOnly: options.runningOnly ?? false,
+          label: options.label ?? '',
+        }),
+        o
+      )
     );
     return resp.executions.map(resultFromExecution);
   }
@@ -474,10 +465,8 @@ export class Execution {
   ) {}
 
   async status(): Promise<ExecResult> {
-    const resp = await this.access.unary(
-      'exec.get',
-      (plane, o) => plane.exec.get(create(GetRequestSchema, { executionId: this.id }), o),
-      { idempotent: true }
+    const resp = await this.access.unary('exec.get', (plane, o) =>
+      plane.exec.get(create(GetRequestSchema, { executionId: this.id }), o)
     );
     return resultFromExecution(resp.execution!);
   }
@@ -491,7 +480,9 @@ export class Execution {
     for (;;) {
       // Bounded server-side waits keep idle proxies from cutting the request.
       const stepMs =
-        deadline === undefined ? 30_000 : Math.max(0, Math.min(30_000, deadline - Date.now()));
+        deadline === undefined
+          ? EXEC_WAIT_STEP_MS
+          : Math.max(0, Math.min(EXEC_WAIT_STEP_MS, deadline - Date.now()));
       const resp = await this.access.unary(
         'exec.wait',
         (plane, o) =>
@@ -502,7 +493,7 @@ export class Execution {
             }),
             o
           ),
-        { idempotent: true, rpcTimeoutMs: stepMs + 30_000 }
+        { rpcTimeoutMs: stepMs + 30_000 }
       );
       const result = resultFromExecution(resp.execution!);
       if (result.state !== 'running' || (deadline !== undefined && Date.now() >= deadline))
@@ -532,7 +523,7 @@ export class Execution {
     if (!data.length) return this.sendPiece(data, close);
     const start = await this.sendPiece(new Uint8Array(), false);
     let total = start;
-    let size = STDIN_MIN;
+    let size = STDIN_MIN_BYTES;
     let pauseMs = 10;
     let progress = Date.now();
     while (total - start < data.length) {
@@ -555,7 +546,7 @@ export class Execution {
       }
       if (now > total) {
         // Sending again what did not fit is wasted, so follow what is taken.
-        size = now - total === size ? Math.min(size * 2, STDIN_MAX) : STDIN_MIN;
+        size = now - total === size ? Math.min(size * 2, STDIN_MAX_BYTES) : STDIN_MIN_BYTES;
         total = now;
         pauseMs = 10;
         progress = Date.now();
@@ -573,18 +564,15 @@ export class Execution {
   }
 
   private async sendPiece(data: Uint8Array, closeStdin: boolean): Promise<number> {
-    const resp = await this.access.unary(
-      'exec.send_input',
-      (plane, o) =>
-        plane.exec.sendInput(
-          create(SendInputRequestSchema, {
-            executionId: this.id,
-            data,
-            closeStdin,
-          }),
-          o
-        ),
-      { idempotent: false }
+    const resp = await this.access.unary('exec.send_input', (plane, o) =>
+      plane.exec.sendInput(
+        create(SendInputRequestSchema, {
+          executionId: this.id,
+          data,
+          closeStdin,
+        }),
+        o
+      )
     );
     return Number(resp.stdinBytes);
   }
@@ -594,14 +582,11 @@ export class Execution {
   }
 
   async signal(signal: SignalName = 'term'): Promise<ExecResult> {
-    const resp = await this.access.unary(
-      'exec.signal',
-      (plane, o) =>
-        plane.exec.signal(
-          create(SignalRequestSchema, { executionId: this.id, signal: SIGNALS[signal] }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.access.unary('exec.signal', (plane, o) =>
+      plane.exec.signal(
+        create(SignalRequestSchema, { executionId: this.id, signal: SIGNALS[signal] }),
+        o
+      )
     );
     return resultFromExecution(resp.execution!);
   }

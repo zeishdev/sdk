@@ -1,5 +1,6 @@
 /** Errors raised by the SDK. Wire errors are translated once, here. */
 import { Code, ConnectError } from '@connectrpc/connect';
+import { ERROR_KINDS, type ErrorKind } from './spec.js';
 
 /** Base class for every SDK error. `code` is the Connect/gRPC code name, snake_case. */
 export class ZeishError extends Error {
@@ -46,17 +47,13 @@ export function codeName(code: Code): string {
 
 type Factory = new (message: string, options?: { code?: string; cause?: unknown }) => ZeishError;
 
-const BY_CODE: Partial<Record<Code, Factory>> = {
-  [Code.Unauthenticated]: AuthError,
-  [Code.PermissionDenied]: AuthError,
-  [Code.NotFound]: NotFoundError,
-  [Code.InvalidArgument]: InvalidRequestError,
-  [Code.FailedPrecondition]: InvalidRequestError,
-  [Code.AlreadyExists]: InvalidRequestError,
-  [Code.OutOfRange]: InvalidRequestError,
-  [Code.ResourceExhausted]: RateLimitedError,
-  [Code.Unavailable]: UnavailableError,
-  [Code.DeadlineExceeded]: UnavailableError,
+const BY_KIND: Record<ErrorKind, Factory> = {
+  auth: AuthError,
+  invalid_request: InvalidRequestError,
+  not_found: NotFoundError,
+  not_supported: NotSupportedError,
+  rate_limited: RateLimitedError,
+  unavailable: UnavailableError,
 };
 
 /** Map a Connect/gRPC error (or anything thrown by the transport) to the SDK's errors. */
@@ -64,7 +61,7 @@ export function translate(error: unknown, context = ''): ZeishError {
   if (error instanceof ZeishError) return error;
   const err = ConnectError.from(error);
   const message = context ? `${context}: ${err.rawMessage}` : err.rawMessage;
-  if (err.code === Code.Unimplemented) return new NotSupportedError(message, { cause: err });
-  const Cls = BY_CODE[err.code] ?? ZeishError;
+  const kind = ERROR_KINDS[codeName(err.code)];
+  const Cls = kind ? BY_KIND[kind] : ZeishError;
   return new Cls(message, { code: codeName(err.code), cause: err });
 }

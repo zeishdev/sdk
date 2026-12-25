@@ -1,0 +1,532 @@
+{
+  "constants": {
+    "api_url": {
+      "value": "https://api.zei.sh"
+    },
+    "env_api_key": {
+      "value": "ZEISH_API_KEY"
+    },
+    "env_api_url": {
+      "value": "ZEISH_API_URL"
+    },
+    "env_access_token": {
+      "value": "ZEISH_ACCESS_TOKEN"
+    },
+    "env_sandbox_rpc_ca": {
+      "value": "ZEISH_SANDBOX_RPC_CA",
+      "doc": "Path of a PEM CA bundle for a data plane with a private certificate."
+    },
+    "ready_timeout": {
+      "seconds": 300,
+      "doc": "How long create, clone and get wait for a sandbox to become usable."
+    },
+    "request_timeout": {
+      "seconds": 60,
+      "doc": "Deadline of one unary call."
+    },
+    "retry_attempts": {
+      "value": 4,
+      "doc": "Tries per call, including the first."
+    },
+    "retry_initial_backoff": {
+      "seconds": 0.2,
+      "doc": "Doubles per try; each wait is a random half to all of it."
+    },
+    "retry_max_backoff": {
+      "seconds": 5
+    },
+    "access_skew": {
+      "seconds": 30,
+      "doc": "Refresh a data-plane token this long before it expires."
+    },
+    "ready_poll_initial": {
+      "seconds": 0.1,
+      "doc": "Wait between readiness probes; doubles up to the maximum."
+    },
+    "ready_poll_max": {
+      "seconds": 2
+    },
+    "exec_wait_step": {
+      "seconds": 30,
+      "doc": "Longest single Wait call, so that idle proxies do not cut it."
+    },
+    "snapshot_timeout": {
+      "seconds": 900
+    },
+    "ephemeral_label": {
+      "value": "zeish.dev/ephemeral"
+    },
+    "ttl_label": {
+      "value": "zeish.dev/ttl-seconds"
+    },
+    "default_ttl_seconds": {
+      "value": 3600
+    },
+    "max_ttl_seconds": {
+      "value": 86400
+    },
+    "max_group_size": {
+      "value": 64,
+      "doc": "Most sandboxes one create call can make."
+    },
+    "chunk_bytes": {
+      "value": 1048576,
+      "doc": "Largest message on a file or stdin stream."
+    },
+    "upload_write_bytes": {
+      "value": 16777216,
+      "doc": "One write of an upload. sandboxd holds a write in memory and refuses more than 64 MiB."
+    },
+    "stdin_min_bytes": {
+      "value": 65536,
+      "doc": "A command's stdin is a pipe that usually holds 64 KiB, and the sandbox takes only what fits."
+    },
+    "stdin_max_bytes": {
+      "value": 1048576
+    },
+    "stdin_stall": {
+      "seconds": 300,
+      "doc": "How long a command may leave its stdin full before sending fails."
+    }
+  },
+  "terminal_states": ["failed", "destroying", "destroyed"],
+  "errors": {
+    "unauthenticated": "auth",
+    "permission_denied": "auth",
+    "not_found": "not_found",
+    "invalid_argument": "invalid_request",
+    "failed_precondition": "invalid_request",
+    "already_exists": "invalid_request",
+    "out_of_range": "invalid_request",
+    "resource_exhausted": "rate_limited",
+    "unavailable": "unavailable",
+    "deadline_exceeded": "unavailable",
+    "unimplemented": "not_supported"
+  },
+  "retry": {
+    "codes": ["unavailable", "resource_exhausted", "deadline_exceeded"],
+    "safe": {
+      "AuditService": ["GetLogs"],
+      "AuthService": ["CheckPermissions"],
+      "BillingService": [
+        "GetCredits",
+        "GetEstimate",
+        "GetHealth",
+        "GetInvoice",
+        "GetPricing",
+        "GetStatus",
+        "GetUsage",
+        "ListInvoices"
+      ],
+      "DesktopService": [
+        "CloseBrowser",
+        "CloseDesktopSession",
+        "GetBrowserStatus",
+        "GetClipboard",
+        "GetCursorPosition",
+        "GetDesktopCapabilities",
+        "GetDesktopSession",
+        "ListDesktopSessions",
+        "Screenshot",
+        "SetClipboard"
+      ],
+      "ExecService": ["Get", "List", "Signal", "Wait"],
+      "FilesService": ["ListVolumeDirectory", "ReadVolumeFile"],
+      "InternetPoliciesService": [
+        "GetOrganizationPolicy",
+        "GetSandboxPolicy",
+        "GetTemplatePolicy",
+        "ListPolicies"
+      ],
+      "LimitsService": ["GetOrganizationLimits"],
+      "OrganizationsService": ["ListInvites", "ListMembers", "ListOrganizations", "ListRoles"],
+      "ProgrammaticAccessService": ["ListApiKeys", "ListExternalIdentityMappings"],
+      "ResourceService": ["GetNetwork", "GetVolume", "ListNetworks", "ListRegions", "ListVolumes"],
+      "SandboxControlService": [
+        "DeleteSandbox",
+        "DeleteSnapshot",
+        "GetLiveMetrics",
+        "GetMetrics",
+        "GetSandbox",
+        "GetSandboxAccess",
+        "GetTerminalUrl",
+        "KillSandbox",
+        "ListEvents",
+        "ListLiveMetrics",
+        "ListLogs",
+        "ListSandboxes",
+        "ListSnapshots",
+        "PauseSandbox",
+        "QueryLogs",
+        "ResumeSandbox",
+        "SharePort",
+        "StartSandbox",
+        "StopSandbox",
+        "SyncSshKeys"
+      ],
+      "SandboxDataService": [
+        "BatchGetDiff",
+        "GetDiff",
+        "GetWorkspaceChangesHash",
+        "ListArtifacts",
+        "ListDirectory",
+        "ListStoredArtifacts",
+        "MakeDirectory",
+        "RemovePath",
+        "StatPath"
+      ],
+      "SecretsService": ["GetSecret", "ListSandboxSecretGrants", "ListSecrets"],
+      "SshKeysService": ["ListSshKeys"],
+      "SupportService": ["DownloadAttachment", "GetTicket", "ListTickets"],
+      "TemplateService": ["GetTemplate", "ListTemplateVersions", "ListTemplates"],
+      "UsageService": [
+        "GetOrganizationSandboxUsage",
+        "GetOrganizationUsage",
+        "GetSandboxStateHistory",
+        "GetSandboxUsage"
+      ],
+      "UsersService": ["GetCurrentUser"]
+    },
+    "keyed": {
+      "InternetPoliciesService": [
+        "UpdateOrganizationPolicy",
+        "UpdateSandboxPolicy",
+        "UpdateTemplatePolicy"
+      ],
+      "ResourceService": ["CreateNetwork", "CreateVolume"],
+      "SandboxControlService": ["CloneSandbox", "CreateSandbox", "CreateSnapshot"]
+    }
+  },
+  "not_called": {
+    "AdminService": {
+      "why": "Superadmin only."
+    },
+    "McpGuestControlService": {
+      "why": "Served by the guest for the platform's own MCP supervisor."
+    },
+    "McpControlService": {
+      "why": "Declared in the schema, but neither apps/api nor sandboxd serves it."
+    },
+    "SandboxSessionService": {
+      "why": "Hand fencing for external harnesses; apps/api does not serve it."
+    },
+    "AppService": {
+      "why": "Serves the zeishctl installer and the dashboard banner; not an agent workflow.",
+      "except": ["zeishctl"]
+    },
+    "TemplateService.AdminUpdateTemplate": {
+      "why": "Platform operator action."
+    },
+    "TemplateService.PublishTemplate": {
+      "why": "Belongs to zeish.sandbox.template.v1, which apps/api does not serve."
+    },
+    "TemplateService.GetTemplatePublication": {
+      "why": "Belongs to zeish.sandbox.template.v1, which apps/api does not serve."
+    },
+    "TemplateService.ApproveRestoreSuccessor": {
+      "why": "Belongs to zeish.sandbox.template.v1, which apps/api does not serve."
+    },
+    "BillingService.ClosePeriod": {
+      "why": "Platform operator action."
+    },
+    "AuthService.Logout": {
+      "why": "Ends a dashboard cookie session; clients use API keys or drop their own tokens."
+    },
+    "FilesService.ListDirectory": {
+      "why": "Duplicate of the sandbox data plane."
+    },
+    "FilesService.ReadFile": {
+      "why": "Duplicate of the sandbox data plane."
+    },
+    "FilesService.WriteFile": {
+      "why": "Duplicate of the sandbox data plane."
+    },
+    "SandboxDataService.ReadFile": {
+      "why": "Unary form; the SDKs use ReadFileStream.",
+      "except": ["zeishctl"]
+    },
+    "SandboxDataService.WriteFile": {
+      "why": "Unary form; the SDKs use WriteFileStream.",
+      "except": ["zeishctl"]
+    },
+    "SupportService.AdminListTickets": {
+      "why": "Superadmin only."
+    },
+    "SupportService.AdminGetTicket": {
+      "why": "Superadmin only."
+    },
+    "SupportService.AdminReplyTicket": {
+      "why": "Superadmin only."
+    },
+    "SupportService.AdminSetTicketStatus": {
+      "why": "Superadmin only."
+    },
+    "SupportService.AdminGetOperations": {
+      "why": "Superadmin only."
+    },
+    "SupportService.AdminQueryLogs": {
+      "why": "Superadmin only."
+    }
+  },
+  "not_yet_wrapped": {
+    "SandboxControlService.GetLiveMetrics": ["zeishctl"],
+    "SandboxControlService.ListLiveMetrics": ["zeishctl"]
+  },
+  "operations": {
+    "api_keys.create": ["expires_at", "name", "permissions"],
+    "api_keys.create_identity_mapping": ["external_organization_id", "external_user_id", "user_id"],
+    "api_keys.delete_identity_mapping": ["mapping_id"],
+    "api_keys.list": [],
+    "api_keys.list_identity_mappings": ["provider"],
+    "api_keys.revoke": ["api_key_id"],
+    "artifacts.list": ["path"],
+    "artifacts.persist": ["name", "paths"],
+    "artifacts.restore": ["destination", "name"],
+    "artifacts.stored": [],
+    "audit.logs": ["limit", "offset"],
+    "auth.check_permissions": [],
+    "billing.checkout_session": ["cancel_url", "plan_id", "success_url"],
+    "billing.credits": [],
+    "billing.estimate": [],
+    "billing.health": [],
+    "billing.invoice": ["invoice_id"],
+    "billing.invoices": [],
+    "billing.portal_session": ["return_url"],
+    "billing.pricing": [],
+    "billing.redeem_coupon": ["code"],
+    "billing.status": [],
+    "billing.usage": ["from", "to"],
+    "client.close": [],
+    "desktop.act": ["actions", "bind_unmapped_characters", "description", "display"],
+    "desktop.browser_status": ["display"],
+    "desktop.capabilities": ["display"],
+    "desktop.close_browser": ["display"],
+    "desktop.close_session": ["display", "owner_token"],
+    "desktop.cursor_position": ["display"],
+    "desktop.get_clipboard": ["display"],
+    "desktop.get_session": ["display"],
+    "desktop.navigate": ["display", "url"],
+    "desktop.new_window": ["display", "url"],
+    "desktop.open_session": ["owner_token", "scope", "viewport"],
+    "desktop.prepare_browser": ["display"],
+    "desktop.screenshot": ["display"],
+    "desktop.sessions": [],
+    "desktop.set_clipboard": ["display", "text"],
+    "exec.list": ["label", "running_only"],
+    "exec.run": ["cmd", "cwd", "env", "on_output", "stdin", "timeout", "user"],
+    "exec.start": ["cmd", "cwd", "env", "label", "stdin", "timeout", "user"],
+    "exec.stream": ["cmd", "cwd", "env", "stdin", "timeout", "user"],
+    "exec.terminal": ["cmd", "cols", "cwd", "env", "rows", "user"],
+    "exec_result.check": [],
+    "exec_result.ok": "property",
+    "exec_result.stderr": "property",
+    "exec_result.stdout": "property",
+    "execution.attach": ["from_offset"],
+    "execution.close_stdin": [],
+    "execution.kill": [],
+    "execution.send_input": ["close", "data"],
+    "execution.signal": ["signal"],
+    "execution.status": [],
+    "execution.wait": ["timeout"],
+    "files.batch_diff": ["paths", "refresh_baseline"],
+    "files.changes_hash": ["path"],
+    "files.diff": ["path", "refresh_baseline"],
+    "files.download": ["local", "remote"],
+    "files.exists": ["path"],
+    "files.list": ["path", "recursive"],
+    "files.mkdir": ["path"],
+    "files.read": ["path"],
+    "files.read_stream": ["path"],
+    "files.read_text": ["path"],
+    "files.remove": ["path", "recursive"],
+    "files.rename": ["destination", "overwrite", "source"],
+    "files.stat": ["path"],
+    "files.upload": ["local", "remote"],
+    "files.write": ["data", "mode", "path"],
+    "internet_policies.get": ["sandbox_id", "template_id"],
+    "internet_policies.list": [],
+    "internet_policies.set": ["policy", "sandbox_id", "template_id"],
+    "limits.get": [],
+    "limits.update": [
+      "clear",
+      "max_concurrent_episodes",
+      "max_cpu_cores",
+      "max_creates_per_second",
+      "max_memory_mb",
+      "max_monthly_requests",
+      "max_queued_creates",
+      "max_requests_per_minute",
+      "max_sandboxes",
+      "max_storage_gb",
+      "max_volumes"
+    ],
+    "networks.create": ["name", "region", "slug"],
+    "networks.delete": ["network_id"],
+    "networks.get": ["network_id"],
+    "networks.list": [],
+    "networks.update": ["name", "network_id", "region", "slug"],
+    "organizations.accept_invite": ["token"],
+    "organizations.cancel_invite": ["invite_id"],
+    "organizations.invite": ["email", "role_id"],
+    "organizations.invites": [],
+    "organizations.list": [],
+    "organizations.members": [],
+    "organizations.remove_member": ["member_id"],
+    "organizations.roles": [],
+    "regions.list": [],
+    "sandbox.add_port": ["access", "external_port", "internal_port", "protocol"],
+    "sandbox.clone": ["name", "wait"],
+    "sandbox.close_desktop_fork": ["display", "owner_token"],
+    "sandbox.delete_snapshot": ["snapshot_id"],
+    "sandbox.desktop_access": ["display"],
+    "sandbox.destroy": [],
+    "sandbox.events": ["limit"],
+    "sandbox.fork": ["name", "wait"],
+    "sandbox.id": "property",
+    "sandbox.info": "property",
+    "sandbox.kill": [],
+    "sandbox.logs": ["limit", "service", "source"],
+    "sandbox.metrics": ["from", "step", "to"],
+    "sandbox.open_desktop_fork": ["owner_token", "viewport"],
+    "sandbox.pause": [],
+    "sandbox.preview_code": ["path", "port", "ttl_seconds"],
+    "sandbox.proto": "property",
+    "sandbox.query_logs": [
+      "ascending",
+      "cursor",
+      "from",
+      "histogram_buckets",
+      "limit",
+      "query",
+      "to"
+    ],
+    "sandbox.refresh": [],
+    "sandbox.resume": [],
+    "sandbox.set_internet_policy": ["policy"],
+    "sandbox.share_port": ["policy", "port"],
+    "sandbox.snapshot": ["name", "timeout", "wait"],
+    "sandbox.snapshots": [],
+    "sandbox.start": [],
+    "sandbox.stop": [],
+    "sandbox.sync_ssh_keys": [],
+    "sandbox.terminal_url": [],
+    "sandbox.tunnel_access": ["ttl_seconds"],
+    "sandbox.update": [
+      "cpu",
+      "labels",
+      "memory",
+      "name",
+      "network_id",
+      "region",
+      "template_id",
+      "volume_ids"
+    ],
+    "sandbox.wait_ready": ["timeout"],
+    "sandbox.watch_events": ["after_cursor"],
+    "sandboxes.create": [
+      "allow_queue",
+      "cpu",
+      "ephemeral",
+      "idempotency_key",
+      "internet",
+      "labels",
+      "memory_mb",
+      "name",
+      "region",
+      "source",
+      "template",
+      "ttl",
+      "wait"
+    ],
+    "sandboxes.create_many": [
+      "allow_queue",
+      "count",
+      "cpu",
+      "ephemeral",
+      "idempotency_key",
+      "internet",
+      "labels",
+      "memory_mb",
+      "name",
+      "region",
+      "source",
+      "template",
+      "ttl",
+      "wait"
+    ],
+    "sandboxes.get": ["sandbox_id", "wait"],
+    "sandboxes.list": ["limit"],
+    "secrets.add_grant": ["env", "file", "mode", "sandbox_id", "secret_id"],
+    "secrets.create": ["format", "name", "provider", "provider_key", "value"],
+    "secrets.delete": ["secret_id"],
+    "secrets.get": ["secret_id"],
+    "secrets.grant": ["env", "file", "mode", "sandbox_id", "secret_id"],
+    "secrets.lease": ["operation", "sandbox_id"],
+    "secrets.list": [],
+    "secrets.list_grants": ["sandbox_id"],
+    "secrets.revoke_grant": ["grant_id", "sandbox_id"],
+    "secrets.update": ["format", "name", "secret_id", "value", "version"],
+    "ssh_keys.add": ["name", "public_key"],
+    "ssh_keys.create_managed": ["name"],
+    "ssh_keys.delete": ["key_id"],
+    "ssh_keys.list": [],
+    "support.attach": ["file", "file_name", "message_id", "ticket_id"],
+    "support.create": ["body", "sandbox_id", "subject"],
+    "support.download": ["attachment_id"],
+    "support.get": ["ticket_id"],
+    "support.list": [],
+    "support.reply": ["body", "ticket_id"],
+    "support.resolve": ["ticket_id"],
+    "templates.create": [
+      "build_args",
+      "build_context",
+      "build_target",
+      "cpu_cores",
+      "description",
+      "dockerfile",
+      "icon_url",
+      "image",
+      "ingress",
+      "memory_mb",
+      "name",
+      "public",
+      "registry_path",
+      "source_template_id",
+      "storage_gb"
+    ],
+    "templates.delete": ["template_id"],
+    "templates.from_image": ["image", "wait"],
+    "templates.get": ["template_id"],
+    "templates.list": ["scope"],
+    "templates.revert": ["template_id", "version_id"],
+    "templates.update": [
+      "cpu_cores",
+      "description",
+      "icon_url",
+      "ingress",
+      "memory_mb",
+      "name",
+      "public",
+      "registry_path",
+      "storage_gb",
+      "template_id"
+    ],
+    "templates.versions": ["template_id"],
+    "terminal.close": [],
+    "terminal.resize": ["cols", "rows"],
+    "terminal.write": ["data"],
+    "usage.organization": [],
+    "usage.sandbox": ["from", "sandbox_id", "to"],
+    "usage.sandboxes": ["page", "page_size", "state"],
+    "usage.state_history": ["from", "sandbox_id", "to"],
+    "users.current": [],
+    "volumes.create": ["name", "region", "size_gb", "slug"],
+    "volumes.delete": ["volume_id"],
+    "volumes.download_link": ["volume_id"],
+    "volumes.get": ["volume_id"],
+    "volumes.list": [],
+    "volumes.list_files": ["path", "volume_id"],
+    "volumes.read_file": ["path", "volume_id"],
+    "volumes.update": ["name", "region", "size_gb", "slug", "volume_id"]
+  }
+}

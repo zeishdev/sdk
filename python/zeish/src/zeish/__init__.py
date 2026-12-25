@@ -55,6 +55,7 @@ from zeish._errors import (
     InvalidRequestError,
     NotFoundError,
     NotSupportedError,
+    PathNotFoundError,
     RateLimitedError,
     ReadyTimeoutError,
     UnavailableError,
@@ -102,8 +103,9 @@ from zeish._sandbox import (
     TunnelAccess,
 )
 from zeish._sync import Zeish
+from zeish._version import VERSION
 
-__version__ = "0.2.1"
+__version__ = VERSION
 
 __all__ = [
     "ActionsResult",
@@ -172,6 +174,7 @@ __all__ = [
     "NotFoundError",
     "NotSupportedError",
     "Output",
+    "PathNotFoundError",
     "RateLimitedError",
     "Region",
     "ReadyTimeoutError",

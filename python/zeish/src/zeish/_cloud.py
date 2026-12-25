@@ -35,26 +35,22 @@ class _Cloud:
     def __init__(self, client: Any) -> None:
         self._client = client
 
-    async def _call(
-        self, service: str, method: str, request: Any, *, idempotent: bool = False
-    ) -> Any:
-        return await self._client._control(method, request, idempotent=idempotent, service=service)
+    async def _call(self, service: str, method: str, request: Any) -> Any:
+        return await self._client._control(method, request, service=service)
 
 
 class AsyncSecrets(_Cloud):
     """``client.secrets``. Secret values are write-only: reads never return them."""
 
-    async def _secrets(self, method: str, idempotent: bool = False, **fields: Any) -> Any:
-        resp = await self._call(
-            "secrets", method, spb.SecretsRequest(**fields), idempotent=idempotent
-        )
+    async def _secrets(self, method: str, **fields: Any) -> Any:
+        resp = await self._call("secrets", method, spb.SecretsRequest(**fields))
         return _decode(resp)
 
     async def list(self) -> list[dict[str, Any]]:
-        return await self._secrets("list_secrets", True)
+        return await self._secrets("list_secrets")
 
     async def get(self, secret_id: str) -> dict[str, Any]:
-        return await self._secrets("get_secret", True, secret_id=secret_id)
+        return await self._secrets("get_secret", secret_id=secret_id)
 
     async def create(
         self,
@@ -112,7 +108,7 @@ class AsyncSecrets(_Cloud):
         )
 
     async def list_grants(self, sandbox_id: str) -> list[dict[str, Any]]:
-        return await self._secrets("list_sandbox_secret_grants", True, sandbox_id=sandbox_id)
+        return await self._secrets("list_sandbox_secret_grants", sandbox_id=sandbox_id)
 
     async def add_grant(
         self,
@@ -141,9 +137,7 @@ class AsyncSshKeys(_Cloud):
     """``client.ssh_keys``."""
 
     async def list(self) -> list[dict[str, Any]]:
-        resp = await self._call(
-            "ssh_keys", "list_ssh_keys", kpb.ListSshKeysRequest(), idempotent=True
-        )
+        resp = await self._call("ssh_keys", "list_ssh_keys", kpb.ListSshKeysRequest())
         return _decode(resp)
 
     async def add(self, name: str, public_key: str) -> dict[str, Any]:
@@ -167,14 +161,12 @@ class AsyncSshKeys(_Cloud):
 class AsyncApiKeys(_Cloud):
     """``client.api_keys``. User sessions only: the API refuses API-key credentials."""
 
-    async def _access(self, method: str, idempotent: bool = False, **fields: Any) -> Any:
-        resp = await self._call(
-            "access", method, apb.ProgrammaticAccessRequest(**fields), idempotent=idempotent
-        )
+    async def _access(self, method: str, **fields: Any) -> Any:
+        resp = await self._call("access", method, apb.ProgrammaticAccessRequest(**fields))
         return _decode(resp)
 
     async def list(self) -> list[dict[str, Any]]:
-        return await self._access("list_api_keys", True)
+        return await self._access("list_api_keys")
 
     async def create(
         self, name: str, permissions: list[str], *, expires_at: str | None = None
@@ -189,7 +181,7 @@ class AsyncApiKeys(_Cloud):
 
     async def list_identity_mappings(self, provider: str | None = None) -> list[dict[str, Any]]:
         return await self._access(
-            "list_external_identity_mappings", True, **({"provider": provider} if provider else {})
+            "list_external_identity_mappings", **({"provider": provider} if provider else {})
         )
 
     async def create_identity_mapping(
@@ -255,15 +247,11 @@ class AsyncNetworks(_Cloud):
     """``client.networks``. Every network call needs the ORG_MANAGE permission."""
 
     async def list(self) -> list[Network]:
-        resp = await self._call(
-            "resources", "list_networks", rpb.ListNetworksRequest(), idempotent=True
-        )
+        resp = await self._call("resources", "list_networks", rpb.ListNetworksRequest())
         return [Network.from_proto(n) for n in resp.networks]
 
     async def get(self, network_id: str) -> Network:
-        resp = await self._call(
-            "resources", "get_network", rpb.GetNetworkRequest(id=network_id), idempotent=True
-        )
+        resp = await self._call("resources", "get_network", rpb.GetNetworkRequest(id=network_id))
         return Network.from_proto(resp.network)
 
     async def create(self, name: str, region: str, *, slug: str | None = None) -> Network:
@@ -304,15 +292,11 @@ class AsyncVolumes(_Cloud):
     """``client.volumes``."""
 
     async def list(self) -> list[Volume]:
-        resp = await self._call(
-            "resources", "list_volumes", rpb.ListVolumesRequest(), idempotent=True
-        )
+        resp = await self._call("resources", "list_volumes", rpb.ListVolumesRequest())
         return [Volume.from_proto(v) for v in resp.volumes]
 
     async def get(self, volume_id: str) -> Volume:
-        resp = await self._call(
-            "resources", "get_volume", rpb.GetVolumeRequest(id=volume_id), idempotent=True
-        )
+        resp = await self._call("resources", "get_volume", rpb.GetVolumeRequest(id=volume_id))
         return Volume.from_proto(resp.volume)
 
     async def create(
@@ -353,7 +337,6 @@ class AsyncVolumes(_Cloud):
             "files",
             "list_volume_directory",
             fpb.VolumeFilesRequest(volume_id=volume_id, path=path),
-            idempotent=True,
         )
         return _decode(resp)
 
@@ -363,7 +346,6 @@ class AsyncVolumes(_Cloud):
             "files",
             "read_volume_file",
             fpb.VolumeFilesRequest(volume_id=volume_id, path=path),
-            idempotent=True,
         )
         return (_decode(resp) or {}).get("content", "")
 
@@ -374,7 +356,6 @@ class AsyncVolumes(_Cloud):
             "files",
             "create_volume_download_link",
             fpb.VolumeFilesRequest(volume_id=volume_id),
-            idempotent=False,
         )
         body = _decode(resp) or {}
         base = self._client.options.api_url
@@ -389,9 +370,7 @@ class AsyncRegions(_Cloud):
     """``client.regions``."""
 
     async def list(self) -> list[Region]:
-        resp = await self._call(
-            "resources", "list_regions", rpb.ListRegionsRequest(), idempotent=True
-        )
+        resp = await self._call("resources", "list_regions", rpb.ListRegionsRequest())
         return [Region(r.id, r.name, r.location) for r in resp.regions]
 
 
@@ -399,23 +378,21 @@ class AsyncInternetPolicies(_Cloud):
     """``client.internet_policies``: outbound access rules at the organization, template or
     sandbox layer. A sandbox or template without a rule inherits the layer above."""
 
-    async def _policy(self, method: str, idempotent: bool, **fields: Any) -> Any:
-        resp = await self._call(
-            "policies", method, ipb.InternetPolicyRequest(**fields), idempotent=idempotent
-        )
+    async def _policy(self, method: str, **fields: Any) -> Any:
+        resp = await self._call("policies", method, ipb.InternetPolicyRequest(**fields))
         return _decode(resp)
 
     async def list(self) -> Any:
-        return await self._policy("list_policies", True)
+        return await self._policy("list_policies")
 
     async def get(self, *, sandbox_id: str | None = None, template_id: str | None = None) -> Any:
         """The rule at one layer: a sandbox, a template, or (with neither) the organization."""
         _one_layer(sandbox_id, template_id)
         if sandbox_id:
-            return await self._policy("get_sandbox_policy", True, sandbox_id=sandbox_id)
+            return await self._policy("get_sandbox_policy", sandbox_id=sandbox_id)
         if template_id:
-            return await self._policy("get_template_policy", True, template_id=template_id)
-        return await self._policy("get_organization_policy", True)
+            return await self._policy("get_template_policy", template_id=template_id)
+        return await self._policy("get_organization_policy")
 
     async def set(
         self,
@@ -436,14 +413,12 @@ class AsyncInternetPolicies(_Cloud):
         else:
             document = json.dumps(policy)
         if sandbox_id:
-            return await self._policy(
-                "update_sandbox_policy", False, sandbox_id=sandbox_id, json=document
-            )
+            return await self._policy("update_sandbox_policy", sandbox_id=sandbox_id, json=document)
         if template_id:
             return await self._policy(
-                "update_template_policy", False, template_id=template_id, json=document
+                "update_template_policy", template_id=template_id, json=document
             )
-        return await self._policy("update_organization_policy", False, json=document)
+        return await self._policy("update_organization_policy", json=document)
 
 
 def _one_layer(sandbox_id: str | None, template_id: str | None) -> None:

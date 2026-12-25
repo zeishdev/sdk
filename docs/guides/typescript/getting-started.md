@@ -8,13 +8,8 @@
 
 ## Install
 
-`@zeish/sdk` is not on npm yet. Build it from this repository and install it from the
-checkout:
-
 ```bash
-git clone https://github.com/zeishdev/sdk
-cd sdk/typescript/sdk && npm ci && npm run build
-cd /path/to/your/project && npm install /path/to/sdk/typescript/sdk
+npm install @zeish/sdk
 ```
 
 The package is ESM only and ships its own types.

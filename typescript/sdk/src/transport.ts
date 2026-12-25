@@ -7,7 +7,7 @@
  * `Backend` is the seam the conformance fake plugs into; nothing above this module
  * touches transports.
  */
-import { Code, ConnectError, createClient, type Client } from '@connectrpc/connect';
+import { ConnectError, createClient, type Client } from '@connectrpc/connect';
 import {
   createConnectTransport,
   createGrpcTransport,
@@ -33,7 +33,8 @@ import { TemplateService } from './gen/zeish/cloud/control/v1/templates_pb.js';
 import { SandboxControlService } from './gen/zeish/sandbox/control/v1/control_pb.js';
 import { SandboxDataService } from './gen/zeish/sandbox/data/v1/data_pb.js';
 import { ExecService } from './gen/zeish/sandbox/exec/v1/exec_pb.js';
-import { translate } from './errors.js';
+import { codeName, translate } from './errors.js';
+import { RETRY_CODES, RETRY_KEYED, RETRY_SAFE } from './spec.js';
 import type { ResolvedOptions } from './config.js';
 
 /** Per-call options every client method accepts. */
@@ -248,26 +249,28 @@ export class ConnectBackend implements Backend {
   }
 }
 
-const RETRYABLE = new Set<Code>([Code.Unavailable, Code.ResourceExhausted, Code.DeadlineExceeded]);
+const isRepeatable = (rpc: string) => RETRY_SAFE.has(rpc) || RETRY_KEYED.has(rpc);
 
 /**
  * Run one unary call with the SDK retry policy; throw translated errors.
  *
- * Only idempotent calls (reads, and mutations that carry an idempotency key) are
- * retried: a lost response to a non-idempotent mutation could otherwise run it twice.
+ * `context` names the RPC, and `sdks/spec/spec.json` says which RPCs are safe to repeat: a
+ * lost response to any other could make it run twice. `retry: false` is for a request that
+ * makes an otherwise safe RPC unsafe.
  */
 export async function call<T>(
   fn: () => Promise<T>,
   options: ResolvedOptions,
-  opts: { idempotent: boolean; context: string }
+  opts: { context: string; retry?: boolean }
 ): Promise<T> {
   const policy = options.retry;
+  const retry = (opts.retry ?? true) && isRepeatable(opts.context);
   for (let attempt = 1; ; attempt++) {
     try {
       return await fn();
     } catch (error) {
       const err = ConnectError.from(error);
-      if (!opts.idempotent || !RETRYABLE.has(err.code) || attempt >= policy.attempts) {
+      if (!retry || !RETRY_CODES.has(codeName(err.code)) || attempt >= policy.attempts) {
         throw translate(err, opts.context);
       }
       await sleep(backoffMs(attempt, options));

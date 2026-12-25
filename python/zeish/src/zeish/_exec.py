@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from zeish._errors import InvalidRequestError, RateLimitedError, UnavailableError, ZeishError
+from zeish._spec import EXEC_WAIT_STEP, STDIN_MAX_BYTES, STDIN_MIN_BYTES, STDIN_STALL
 from zeish.sandbox.exec.v1 import exec_pb2 as pb
 
 if TYPE_CHECKING:
@@ -421,9 +422,7 @@ class AsyncExec:
     ) -> AsyncExecution:
         """Start detached. The process keeps running (and its output retained) without us."""
         spec = self._spec(cmd, cwd, env, timeout, None, user, label)
-        resp = await self._access.unary(
-            "exec", "start", pb.StartRequest(spec=spec), idempotent=False
-        )
+        resp = await self._access.unary("exec", "start", pb.StartRequest(spec=spec))
         execution = AsyncExecution(self._access, resp.execution.execution_id)
         if stdin is not None:
             try:
@@ -438,16 +437,13 @@ class AsyncExec:
 
     async def list(self, *, running_only: bool = False, label: str = "") -> list[ExecResult]:
         resp = await self._access.unary(
-            "exec", "list", pb.ListRequest(running_only=running_only, label=label), idempotent=True
+            "exec", "list", pb.ListRequest(running_only=running_only, label=label)
         )
         return [result_from_execution(x) for x in resp.executions]
 
 
 # A command's stdin is a pipe that usually holds 64 KiB, and the sandbox takes only what fits.
-_STDIN_MIN = 64 << 10
-_STDIN_MAX = 1 << 20
 # How long a command may leave its stdin full before sending fails.
-_STDIN_STALL = 300.0
 
 
 class AsyncExecution:
@@ -459,9 +455,7 @@ class AsyncExecution:
         self._stdin_lock = asyncio.Lock()
 
     async def status(self) -> ExecResult:
-        resp = await self._access.unary(
-            "exec", "get", pb.GetRequest(execution_id=self.id), idempotent=True
-        )
+        resp = await self._access.unary("exec", "get", pb.GetRequest(execution_id=self.id))
         return result_from_execution(resp.execution)
 
     async def wait(self, timeout: float | None = None) -> ExecResult:  # noqa: ASYNC109
@@ -472,12 +466,13 @@ class AsyncExecution:
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             # Bounded server-side waits keep idle proxies from cutting the request.
-            step = 30.0 if deadline is None else max(0.0, min(30.0, deadline - time.monotonic()))
+            step = EXEC_WAIT_STEP
+            if deadline is not None:
+                step = max(0.0, min(step, deadline - time.monotonic()))
             resp = await self._access.unary(
                 "exec",
                 "wait",
                 pb.WaitRequest(execution_id=self.id, deadline_ms=max(1, int(step * 1000))),
-                idempotent=True,
                 rpc_timeout=step + 30,
             )
             result = result_from_execution(resp.execution)
@@ -498,7 +493,7 @@ class AsyncExecution:
             if not data:
                 return await self._send_input(b"", close)
             total = start = await self._send_input(b"", False)
-            size, pause = _STDIN_MIN, 0.01
+            size, pause = STDIN_MIN_BYTES, 0.01
             progress = time.monotonic()
             while (sent := total - start) < len(data):
                 piece = data[sent : sent + size]
@@ -518,10 +513,12 @@ class AsyncExecution:
                     )
                 if now > total:
                     # Sending again what did not fit is wasted, so follow what is taken.
-                    size = min(size * 2, _STDIN_MAX) if now - total == size else _STDIN_MIN
+                    size = (
+                        min(size * 2, STDIN_MAX_BYTES) if now - total == size else STDIN_MIN_BYTES
+                    )
                     total, pause, progress = now, 0.01, time.monotonic()
                     continue
-                if time.monotonic() - progress > _STDIN_STALL:
+                if time.monotonic() - progress > STDIN_STALL:
                     raise UnavailableError(
                         f"the command stopped reading its stdin after {sent} of {len(data)} bytes"
                     )
@@ -534,7 +531,6 @@ class AsyncExecution:
             "exec",
             "send_input",
             pb.SendInputRequest(execution_id=self.id, data=data, close_stdin=close),
-            idempotent=False,
         )
         return resp.stdin_bytes
 
@@ -546,7 +542,6 @@ class AsyncExecution:
             "exec",
             "signal",
             pb.SignalRequest(execution_id=self.id, signal=_SIGNALS[signal]),
-            idempotent=True,
         )
         return result_from_execution(resp.execution)
 

@@ -48,11 +48,9 @@ import {
 } from './errors.js';
 import { Execution, collect, commandSpec, toEvent, type ExecResult } from './exec.js';
 import { shellQuote } from './shell.js';
+import { CHUNK_BYTES, UPLOAD_WRITE_BYTES } from './spec.js';
 import { packPath, rechunk, unpackTo } from './tar.js';
 
-const CHUNK = 1 << 20;
-// sandboxd holds one write in memory and refuses more than 64 MiB.
-const WRITE = 16 << 20;
 const MISSING = 44; // exit code the scripts use for a missing path
 
 // $1 = target directory, $2 = archive in the workspace, where commands start. Extracting as
@@ -180,12 +178,12 @@ export class Files {
     append: boolean
   ): Promise<FileInfo> {
     async function* requests() {
-      for (let off = 0; off < Math.max(bytes.length, 1); off += CHUNK) {
+      for (let off = 0; off < Math.max(bytes.length, 1); off += CHUNK_BYTES) {
         yield create(WriteFileStreamRequestSchema, {
           path,
-          data: bytes.subarray(off, off + CHUNK),
+          data: bytes.subarray(off, off + CHUNK_BYTES),
           offset: BigInt(off),
-          eof: off + CHUNK >= bytes.length,
+          eof: off + CHUNK_BYTES >= bytes.length,
           createParents: true,
           append,
           mode,
@@ -199,23 +197,18 @@ export class Files {
   }
 
   async list(path = '.', options: { recursive?: boolean } = {}): Promise<FileInfo[]> {
-    const resp = await this.access.unary(
-      'data.list_directory',
-      (plane, o) =>
-        plane.data.listDirectory(
-          create(ListDirectoryRequestSchema, { path, recursive: options.recursive ?? false }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.access.unary('data.list_directory', (plane, o) =>
+      plane.data.listDirectory(
+        create(ListDirectoryRequestSchema, { path, recursive: options.recursive ?? false }),
+        o
+      )
     );
     return resp.entries.map(info);
   }
 
   async stat(path: string): Promise<FileInfo> {
-    const resp = await this.access.unary(
-      'data.stat_path',
-      (plane, o) => plane.data.statPath(create(StatPathRequestSchema, { path }), o),
-      { idempotent: true }
+    const resp = await this.access.unary('data.stat_path', (plane, o) =>
+      plane.data.statPath(create(StatPathRequestSchema, { path }), o)
     );
     return info(resp.metadata);
   }
@@ -226,32 +219,23 @@ export class Files {
     destination: string,
     options: { overwrite?: boolean } = {}
   ): Promise<FileInfo> {
-    const resp = await this.access.unary(
-      'data.rename_path',
-      (plane, o) =>
-        plane.data.renamePath(
-          create(RenamePathRequestSchema, {
-            sourcePath: source,
-            destinationPath: destination,
-            overwrite: options.overwrite ?? false,
-          }),
-          o
-        ),
-      { idempotent: false }
+    const resp = await this.access.unary('data.rename_path', (plane, o) =>
+      plane.data.renamePath(
+        create(RenamePathRequestSchema, {
+          sourcePath: source,
+          destinationPath: destination,
+          overwrite: options.overwrite ?? false,
+        }),
+        o
+      )
     );
     return info(resp.metadata);
   }
 
   /** A cheap fingerprint to tell whether a subtree changed (empty path: the whole workspace). */
   async changesHash(path = ''): Promise<WorkspaceHash> {
-    const resp = await this.access.unary(
-      'data.get_workspace_changes_hash',
-      (plane, o) =>
-        plane.data.getWorkspaceChangesHash(
-          create(GetWorkspaceChangesHashRequestSchema, { path }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.access.unary('data.get_workspace_changes_hash', (plane, o) =>
+      plane.data.getWorkspaceChangesHash(create(GetWorkspaceChangesHashRequestSchema, { path }), o)
     );
     return { hash: resp.hash, fileCount: Number(resp.fileCount) };
   }
@@ -265,7 +249,7 @@ export class Files {
     const resp = await this.access.unary(
       'data.get_diff',
       (plane, o) => plane.data.getDiff(create(GetDiffRequestSchema, { path, refreshBaseline }), o),
-      { idempotent: !refreshBaseline }
+      { retry: !refreshBaseline }
     );
     return diffOf(resp);
   }
@@ -279,7 +263,7 @@ export class Files {
       'data.batch_get_diff',
       (plane, o) =>
         plane.data.batchGetDiff(create(BatchGetDiffRequestSchema, { paths, refreshBaseline }), o),
-      { idempotent: !refreshBaseline }
+      { retry: !refreshBaseline }
     );
     return Object.fromEntries(Object.entries(resp.results).map(([p, d]) => [p, diffOf(d)]));
   }
@@ -295,24 +279,18 @@ export class Files {
   }
 
   async mkdir(path: string): Promise<FileInfo> {
-    const resp = await this.access.unary(
-      'data.make_directory',
-      (plane, o) =>
-        plane.data.makeDirectory(create(MakeDirectoryRequestSchema, { path, parents: true }), o),
-      { idempotent: true }
+    const resp = await this.access.unary('data.make_directory', (plane, o) =>
+      plane.data.makeDirectory(create(MakeDirectoryRequestSchema, { path, parents: true }), o)
     );
     return info(resp.metadata);
   }
 
   async remove(path: string, options: { recursive?: boolean } = {}): Promise<boolean> {
-    const resp = await this.access.unary(
-      'data.remove_path',
-      (plane, o) =>
-        plane.data.removePath(
-          create(RemovePathRequestSchema, { path, recursive: options.recursive ?? false }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.access.unary('data.remove_path', (plane, o) =>
+      plane.data.removePath(
+        create(RemovePathRequestSchema, { path, recursive: options.recursive ?? false }),
+        o
+      )
     );
     return resp.removed;
   }
@@ -453,20 +431,18 @@ export class Files {
       sent += piece.length;
       if (size !== sent) throw new ZeishError(`${path} has ${size} bytes after writing ${sent}`);
     };
-    for await (const piece of rechunk(source, WRITE)) await send(piece);
+    for await (const piece of rechunk(source, UPLOAD_WRITE_BYTES)) await send(piece);
     if (!sent) await send(new Uint8Array());
   }
 
   /** Run `argv` with stdin sent through the detached execution RPCs. */
   private async pipeIn(argv: string[], source: AsyncIterable<Uint8Array>): Promise<ExecResult> {
-    const started = await this.access.unary(
-      'exec.start',
-      (plane, o) => plane.exec.start(create(StartRequestSchema, { spec: commandSpec(argv) }), o),
-      { idempotent: false }
+    const started = await this.access.unary('exec.start', (plane, o) =>
+      plane.exec.start(create(StartRequestSchema, { spec: commandSpec(argv) }), o)
     );
     const execution = new Execution(this.access, started.execution!.executionId);
     try {
-      for await (const chunk of rechunk(source, CHUNK)) await execution.sendInput(chunk);
+      for await (const chunk of rechunk(source, CHUNK_BYTES)) await execution.sendInput(chunk);
       await execution.closeStdin();
       return await collect(execution.attach());
     } catch (error) {
@@ -531,9 +507,9 @@ export class Files {
       const size = Number.parseInt(sized.stdout.trim(), 10);
       if (!Number.isSafeInteger(size) || size < 0)
         throw new UnavailableError('could not read the packed archive size');
-      for (let offset = 0; offset < size; offset += CHUNK) {
+      for (let offset = 0; offset < size; offset += CHUNK_BYTES) {
         const script =
-          `dd if=${qArchive} bs=${CHUNK} skip=${offset / CHUNK} count=1 ` +
+          `dd if=${qArchive} bs=${CHUNK_BYTES} skip=${offset / CHUNK_BYTES} count=1 ` +
           `2>/dev/null | base64 | tr -d '\\r\\n'`;
         const chunk = await this.execRun(['sh', '-c', script]);
         if (!chunk.ok || chunk.truncated) {
@@ -544,7 +520,7 @@ export class Files {
           throw new UnavailableError(`download chunk at offset ${offset} was not valid base64`);
         }
         const data = Buffer.from(text, 'base64');
-        const expected = Math.min(CHUNK, size - offset);
+        const expected = Math.min(CHUNK_BYTES, size - offset);
         if (data.length !== expected) {
           throw new UnavailableError(
             `download chunk at offset ${offset} contained ${data.length} bytes; expected ${expected}`
@@ -588,44 +564,31 @@ export class Artifacts {
 
   /** Files of a workspace subtree (empty path: the whole workspace). */
   async list(path = ''): Promise<FileInfo[]> {
-    const resp = await this.access.unary(
-      'data.list_artifacts',
-      (plane, o) => plane.data.listArtifacts(create(ListArtifactsRequestSchema, { path }), o),
-      { idempotent: true }
+    const resp = await this.access.unary('data.list_artifacts', (plane, o) =>
+      plane.data.listArtifacts(create(ListArtifactsRequestSchema, { path }), o)
     );
     return resp.entries.map(info);
   }
 
   /** Archive workspace paths (default: all of it) under `name` (no path separators). */
   async persist(name: string, paths: string[] = []): Promise<ArtifactArchive> {
-    const resp = await this.access.unary(
-      'data.persist_artifacts',
-      (plane, o) =>
-        plane.data.persistArtifacts(create(PersistArtifactsRequestSchema, { name, paths }), o),
-      { idempotent: false }
+    const resp = await this.access.unary('data.persist_artifacts', (plane, o) =>
+      plane.data.persistArtifacts(create(PersistArtifactsRequestSchema, { name, paths }), o)
     );
     return { archivePath: resp.archivePath, size: Number(resp.sizeBytes), sha256: resp.sha256 };
   }
 
   /** Unpack a stored archive into a workspace directory; returns the file count. */
   async restore(name: string, destination = ''): Promise<number> {
-    const resp = await this.access.unary(
-      'data.restore_artifacts',
-      (plane, o) =>
-        plane.data.restoreArtifacts(
-          create(RestoreArtifactsRequestSchema, { name, destination }),
-          o
-        ),
-      { idempotent: false }
+    const resp = await this.access.unary('data.restore_artifacts', (plane, o) =>
+      plane.data.restoreArtifacts(create(RestoreArtifactsRequestSchema, { name, destination }), o)
     );
     return Number(resp.fileCount);
   }
 
   async stored(): Promise<StoredArtifact[]> {
-    const resp = await this.access.unary(
-      'data.list_stored_artifacts',
-      (plane, o) => plane.data.listStoredArtifacts(create(ListStoredArtifactsRequestSchema), o),
-      { idempotent: true }
+    const resp = await this.access.unary('data.list_stored_artifacts', (plane, o) =>
+      plane.data.listStoredArtifacts(create(ListStoredArtifactsRequestSchema), o)
     );
     return resp.artifacts.map(a => ({
       name: a.name,

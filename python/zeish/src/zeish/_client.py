@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,6 +29,7 @@ from zeish._cloud import (
 from zeish._config import ClientOptions
 from zeish._errors import NotSupportedError
 from zeish._sandbox import AsyncSandbox, AsyncSandboxes
+from zeish._spec import RETRY_KEYED
 from zeish._transport import Backend, ConnectBackend, call
 from zeish.cloud.control.v1 import templates_pb2 as tpb
 
@@ -119,7 +121,6 @@ class AsyncTemplates:
         resp = await self._client._control(
             "get_template",
             tpb.GetTemplateRequest(id=template_id),
-            idempotent=True,
             service="templates",
         )
         return TemplateInfo.from_proto(resp.template)
@@ -128,7 +129,6 @@ class AsyncTemplates:
         resp = await self._client._control(
             "list_templates",
             tpb.ListTemplatesRequest(scope=scope),
-            idempotent=True,
             service="templates",
         )
         return [TemplateInfo.from_proto(t) for t in resp.templates]
@@ -185,9 +185,7 @@ class AsyncTemplates:
             context.dockerfile = dockerfile or ""
             context.target = build_target or ""
             context.build_args.update(build_args or {})
-        resp = await self._client._control(
-            "create_template", request, idempotent=False, service="templates"
-        )
+        resp = await self._client._control("create_template", request, service="templates")
         return TemplateInfo.from_proto(resp.template)
 
     async def update(
@@ -225,16 +223,13 @@ class AsyncTemplates:
             ingress=[i.to_proto() for i in ingress or []],
             set_ingress=ingress is not None,
         )
-        resp = await self._client._control(
-            "update_template", request, idempotent=False, service="templates"
-        )
+        resp = await self._client._control("update_template", request, service="templates")
         return TemplateInfo.from_proto(resp.template)
 
     async def delete(self, template_id: str) -> TemplateInfo:
         resp = await self._client._control(
             "delete_template",
             tpb.DeleteTemplateRequest(id=template_id),
-            idempotent=False,
             service="templates",
         )
         return TemplateInfo.from_proto(resp.template)
@@ -243,7 +238,6 @@ class AsyncTemplates:
         resp = await self._client._control(
             "list_template_versions",
             tpb.ListTemplateVersionsRequest(id=template_id),
-            idempotent=True,
             service="templates",
         )
         return [TemplateVersion.from_proto(v) for v in resp.versions]
@@ -252,7 +246,6 @@ class AsyncTemplates:
         resp = await self._client._control(
             "revert_template",
             tpb.RevertTemplateRequest(id=template_id, version_id=version_id),
-            idempotent=False,
             service="templates",
         )
         return TemplateInfo.from_proto(resp.template)
@@ -332,19 +325,18 @@ class AsyncZeish:
         method: str,
         request: Any,
         *,
-        idempotent: bool,
         timeout: float | None = None,  # noqa: ASYNC109 - RPC timeout is part of the API.
         service: str = "control",
-        extra_headers: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
     ) -> Any:
         fn = getattr(getattr(self._backend, service), method)
         headers = self.options.auth_headers()
-        if extra_headers:
-            headers.update(extra_headers)
+        if method in RETRY_KEYED:
+            # One key per logical call; retries reuse it so the server replays the result.
+            headers["Idempotency-Key"] = idempotency_key or str(uuid.uuid4())
         timeout_ms = int((timeout or self.options.request_timeout) * 1000)
         return await call(
             lambda: fn(request, headers=headers, timeout_ms=timeout_ms),
             self.options,
-            idempotent=idempotent,
             context=method,
         )

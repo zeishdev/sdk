@@ -40,23 +40,21 @@ class AsyncOrganizations(_Cloud):
     """``client.organizations``. Listing organizations needs a user session; API keys are
     rejected."""
 
-    async def _org(self, method: str, idempotent: bool = False, **fields: Any) -> Any:
-        resp = await self._call(
-            "organizations", method, opb.OrganizationsRequest(**fields), idempotent=idempotent
-        )
+    async def _org(self, method: str, **fields: Any) -> Any:
+        resp = await self._call("organizations", method, opb.OrganizationsRequest(**fields))
         return _decode(resp)
 
     async def list(self) -> list[dict[str, Any]]:
-        return await self._org("list_organizations", True)
+        return await self._org("list_organizations")
 
     async def members(self) -> list[dict[str, Any]]:
-        return await self._org("list_members", True)
+        return await self._org("list_members")
 
     async def roles(self) -> list[dict[str, Any]]:
-        return await self._org("list_roles", True)
+        return await self._org("list_roles")
 
     async def invites(self) -> list[dict[str, Any]]:
-        return await self._org("list_invites", True)
+        return await self._org("list_invites")
 
     async def invite(self, email: str, role_id: str) -> dict[str, Any]:
         return await self._org("invite_member", json=_payload(email=email, roleId=role_id))
@@ -75,7 +73,7 @@ class AsyncUsage(_Cloud):
     """``client.usage``."""
 
     async def _usage(self, method: str, **fields: Any) -> Any:
-        resp = await self._call("usage", method, upb.UsageRequest(**fields), idempotent=True)
+        resp = await self._call("usage", method, upb.UsageRequest(**fields))
         return _decode(resp)
 
     async def organization(self) -> dict[str, Any]:
@@ -109,10 +107,8 @@ class AsyncBilling(_Cloud):
     """``client.billing``. Nothing is charged by this client: checkout returns a URL to
     complete in a browser."""
 
-    async def _billing(self, method: str, idempotent: bool = True, **fields: Any) -> Any:
-        resp = await self._call(
-            "billing", method, bpb.BillingRequest(**fields), idempotent=idempotent
-        )
+    async def _billing(self, method: str, **fields: Any) -> Any:
+        resp = await self._call("billing", method, bpb.BillingRequest(**fields))
         return _decode(resp)
 
     async def usage(self, *, start: str = "", end: str = "") -> dict[str, Any]:
@@ -143,7 +139,7 @@ class AsyncBilling(_Cloud):
 
     async def portal_session(self, *, return_url: str = "") -> dict[str, Any]:
         """A billing portal URL."""
-        return await self._billing("create_portal_session", False, return_url=return_url)
+        return await self._billing("create_portal_session", return_url=return_url)
 
     async def checkout_session(
         self, plan_id: str, *, success_url: str = "", cancel_url: str = ""
@@ -151,14 +147,13 @@ class AsyncBilling(_Cloud):
         """A checkout URL for a plan. Nothing is charged until it is completed."""
         return await self._billing(
             "create_checkout_session",
-            False,
             plan_id=plan_id,
             success_url=success_url,
             cancel_url=cancel_url,
         )
 
     async def redeem_coupon(self, code: str) -> dict[str, Any]:
-        return await self._billing("redeem_coupon", False, code=code)
+        return await self._billing("redeem_coupon", code=code)
 
 
 _LIMITS = (
@@ -180,7 +175,7 @@ class AsyncLimits(_Cloud):
 
     async def get(self) -> dict[str, Any]:
         resp = await self._call(
-            "limits", "get_organization_limits", lpb.GetOrganizationLimitsRequest(), idempotent=True
+            "limits", "get_organization_limits", lpb.GetOrganizationLimitsRequest()
         )
         return MessageToDict(resp.limits)
 
@@ -215,9 +210,7 @@ class AsyncAudit(_Cloud):
     """``client.audit``."""
 
     async def logs(self, *, limit: int = 0, offset: int = 0) -> list[dict[str, Any]]:
-        resp = await self._call(
-            "audit", "get_logs", aupb.AuditRequest(limit=limit, offset=offset), idempotent=True
-        )
+        resp = await self._call("audit", "get_logs", aupb.AuditRequest(limit=limit, offset=offset))
         return _decode(resp)
 
 
@@ -226,9 +219,7 @@ class AsyncUsers(_Cloud):
 
     async def current(self) -> dict[str, Any]:
         """The user the credential belongs to."""
-        resp = await self._call(
-            "users", "get_current_user", uspb.GetCurrentUserRequest(), idempotent=True
-        )
+        resp = await self._call("users", "get_current_user", uspb.GetCurrentUserRequest())
         return _decode(resp)
 
 
@@ -237,7 +228,7 @@ class AsyncAuth(_Cloud):
 
     async def check_permissions(self) -> dict[str, Any]:
         """The permissions the credential holds in its organization."""
-        resp = await self._call("auth", "check_permissions", apb.AuthRequest(), idempotent=True)
+        resp = await self._call("auth", "check_permissions", apb.AuthRequest())
         return _decode(resp)
 
 
@@ -245,19 +236,17 @@ class AsyncSupport(_Cloud):
     """``client.support``: support tickets, scoped to the signed-in user (staff tooling is not
     part of the SDK)."""
 
-    async def _ticket(self, method: str, idempotent: bool = False, **fields: Any) -> Any:
-        resp = await self._call(
-            "support", method, spb.SupportRequest(**fields), idempotent=idempotent
-        )
+    async def _ticket(self, method: str, **fields: Any) -> Any:
+        resp = await self._call("support", method, spb.SupportRequest(**fields))
         return _decode(resp)
 
     async def list(self) -> list[dict[str, Any]]:
         """Your tickets (the server wraps them as ``{"tickets": [...]}``)."""
-        return (await self._ticket("list_tickets", True)).get("tickets", [])
+        return (await self._ticket("list_tickets")).get("tickets", [])
 
     async def get(self, ticket_id: str) -> dict[str, Any]:
         """A ticket with its messages."""
-        return await self._ticket("get_ticket", True, ticket_id=ticket_id)
+        return await self._ticket("get_ticket", ticket_id=ticket_id)
 
     async def create(self, subject: str, body: str, *, sandbox_id: str = "") -> dict[str, Any]:
         """Open a ticket, optionally about one sandbox."""
@@ -295,7 +284,6 @@ class AsyncSupport(_Cloud):
             spb.UploadSupportAttachmentRequest(
                 ticket_id=ticket_id, message_id=message_id, file_name=name, content=content
             ),
-            idempotent=False,
         )
         return _decode(resp)
 
@@ -305,6 +293,5 @@ class AsyncSupport(_Cloud):
             "support",
             "download_attachment",
             spb.DownloadSupportAttachmentRequest(attachment_id=attachment_id),
-            idempotent=True,
         )
         return SupportFile(resp.file_name, resp.content_type, bytes(resp.content))

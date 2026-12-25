@@ -8,9 +8,10 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import * as spec from './spec.js';
 import { VERSION } from './version.js';
 
-export const DEFAULT_API_URL = 'https://api.zei.sh';
+export const DEFAULT_API_URL = spec.API_URL;
 
 /** Exponential backoff with jitter for unary calls. */
 export interface RetryPolicy {
@@ -20,9 +21,9 @@ export interface RetryPolicy {
 }
 
 export const DEFAULT_RETRY: RetryPolicy = {
-  attempts: 4,
-  initialBackoffMs: 200,
-  maxBackoffMs: 5000,
+  attempts: spec.RETRY_ATTEMPTS,
+  initialBackoffMs: spec.RETRY_INITIAL_BACKOFF_MS,
+  maxBackoffMs: spec.RETRY_MAX_BACKOFF_MS,
 };
 
 export interface ZeishOptions {
@@ -58,8 +59,8 @@ export function resolveOptions(
   let { apiKey, bearerToken } = options;
   if (apiKey && bearerToken) throw new TypeError('Pass either apiKey or bearerToken, not both');
   if (!apiKey && !bearerToken) {
-    apiKey = env.ZEISH_API_KEY || envFileKey();
-    if (!apiKey) bearerToken = env.ZEISH_ACCESS_TOKEN || undefined;
+    apiKey = env[spec.ENV_API_KEY] || envFileKey();
+    if (!apiKey) bearerToken = env[spec.ENV_ACCESS_TOKEN] || undefined;
   }
   if (!apiKey && !bearerToken) {
     throw new TypeError(
@@ -68,15 +69,16 @@ export function resolveOptions(
     );
   }
   let ca = options.sandboxRpcCa;
-  if (ca === undefined && env.ZEISH_SANDBOX_RPC_CA) ca = readFileSync(env.ZEISH_SANDBOX_RPC_CA);
-  const apiUrl = (options.apiUrl || env.ZEISH_API_URL || DEFAULT_API_URL).replace(/\/+$/, '');
+  const caPath = env[spec.ENV_SANDBOX_RPC_CA];
+  if (ca === undefined && caPath) ca = readFileSync(caPath);
+  const apiUrl = (options.apiUrl || env[spec.ENV_API_URL] || DEFAULT_API_URL).replace(/\/+$/, '');
   return {
     apiUrl,
     apiKey,
     bearerToken,
     sandboxRpcCa: ca,
-    readyTimeoutMs: options.readyTimeoutMs ?? 300_000,
-    requestTimeoutMs: options.requestTimeoutMs ?? 60_000,
+    readyTimeoutMs: options.readyTimeoutMs ?? spec.READY_TIMEOUT_MS,
+    requestTimeoutMs: options.requestTimeoutMs ?? spec.REQUEST_TIMEOUT_MS,
     retry: { ...DEFAULT_RETRY, ...options.retry },
   };
 }

@@ -9,7 +9,7 @@
 ## Install
 
 ```bash
-pip install "zeish @ git+https://github.com/zeishdev/sdk#subdirectory=python/zeish"
+pip install zeish
 ```
 
 ## Create a sandbox

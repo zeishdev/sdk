@@ -1048,6 +1048,14 @@ export const ExecService: GenService<{
   },
   /**
    * Write bytes to a running execution's stdin, optionally closing it after.
+   * Succeeds only if all of the data was written. While the execution does not
+   * read, the call waits up to 30 seconds, but at most half its own deadline,
+   * and 20 seconds if it has none. Then it fails and stdin stays open.
+   * RESOURCE_EXHAUSTED means that nothing was written. ABORTED means that a part
+   * was: a call without data returns the total, from which the caller can
+   * continue. FAILED_PRECONDITION means that the execution ended or its stdin is
+   * closed, but closing the stdin of an ended execution succeeds.
+   * Older guests write what fits at once and return a smaller total.
    *
    * @generated from rpc zeish.sandbox.exec.v1.ExecService.SendInput
    */

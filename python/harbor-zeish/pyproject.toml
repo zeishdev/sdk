@@ -1,18 +1,24 @@
 [project]
 name = "harbor-zeish"
-version = "0.2.1"
+version = "0.3.0"
 description = "Harbor environment provider for Zeish microVM sandboxes"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
-  "zeish>=0.2,<0.3",
+  "zeish>=0.3,<0.4",
   "harbor>=0.27,<0.28",
 ]
 
 [tool.uv.sources]
 zeish = { workspace = true }
+
+[project.urls]
+Homepage = "https://zei.sh"
+Documentation = "https://github.com/zeishdev/sdk/tree/main/docs/guides"
+Repository = "https://github.com/zeishdev/sdk"
+Changelog = "https://github.com/zeishdev/sdk/blob/main/CHANGELOG.md"
 
 [build-system]
 requires = ["hatchling>=1.27"]

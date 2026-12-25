@@ -27,6 +27,18 @@ from zeish._errors import (
 )
 from zeish._exec import AsyncExec, ExecDefaults
 from zeish._files import AsyncArtifacts, AsyncFiles
+from zeish._spec import (
+    ACCESS_SKEW,
+    DEFAULT_TTL_SECONDS,
+    EPHEMERAL_LABEL,
+    MAX_GROUP_SIZE,
+    MAX_TTL_SECONDS,
+    READY_POLL_INITIAL,
+    READY_POLL_MAX,
+    SNAPSHOT_TIMEOUT,
+    TERMINAL_STATES,
+    TTL_LABEL,
+)
 from zeish._transport import call
 from zeish.cloud.control.v1 import internet_policy_pb2 as ipb
 from zeish.events.v1 import events_pb2 as evpb
@@ -35,13 +47,6 @@ from zeish.sandbox.control.v1 import control_pb2 as cpb
 if TYPE_CHECKING:
     from zeish._client import AsyncZeish
 
-# Refresh the data-plane token this long before it expires (same as the TS provider).
-_ACCESS_SKEW = 30.0
-_TERMINAL = {"failed", "destroying", "destroyed"}
-EPHEMERAL_LABEL = "zeish.dev/ephemeral"
-TTL_LABEL = "zeish.dev/ttl-seconds"
-DEFAULT_TTL = 3600
-MAX_TTL = 86400
 _LOGGER = logging.getLogger(__name__)
 _UNSET: Any = object()
 
@@ -263,19 +268,17 @@ class _DataAccess:
         kind = "desktop" if desktop else "sandbox"
         async with self._lock:
             grant = self._grants.get(kind)
-            if force or grant is None or grant[2] - time.time() < _ACCESS_SKEW:
+            if force or grant is None or grant[2] - time.time() < ACCESS_SKEW:
                 if desktop:
                     resp = await self._client._control(
                         "create_desktop_access",
                         cpb.CreateDesktopAccessRequest(id=self._sandbox_id),
-                        idempotent=False,
                     )
                     url = resp.desktop_rpc_url
                 else:
                     resp = await self._client._control(
                         "get_sandbox_access",
                         cpb.GetSandboxAccessRequest(id=self._sandbox_id),
-                        idempotent=True,
                     )
                     url = resp.sandbox_rpc_url
                 grant = (url, resp.token, _parse_time(resp.expires_at))
@@ -289,7 +292,7 @@ class _DataAccess:
         method: str,
         request: Any,
         *,
-        idempotent: bool,
+        retry: bool = True,
         rpc_timeout: float | None = None,
         extra_headers: dict[str, str] | None = None,
     ) -> Any:
@@ -305,8 +308,8 @@ class _DataAccess:
                         request, headers=headers, timeout_ms=timeout_ms
                     ),
                     opts,
-                    idempotent=idempotent,
                     context=f"{service}.{method}",
+                    retry=retry,
                 )
             except AuthError:
                 if attempt == 1:
@@ -410,9 +413,7 @@ class AsyncSandbox:
         await self.destroy()
 
     async def refresh(self) -> SandboxInfo:
-        resp = await self._client._control(
-            "get_sandbox", cpb.GetSandboxRequest(id=self.id), idempotent=True
-        )
+        resp = await self._client._control("get_sandbox", cpb.GetSandboxRequest(id=self.id))
         self._proto = resp.sandbox
         return self.info
 
@@ -423,9 +424,9 @@ class AsyncSandbox:
 
         async def probe_until_ready() -> AsyncSandbox:
             nonlocal pending
-            delay = 0.1
+            delay = READY_POLL_INITIAL
             while (status := self.info.status) != "running":
-                if status in _TERMINAL:
+                if status in TERMINAL_STATES:
                     raise InvalidRequestError(
                         f"sandbox {self.id} is {status}: "
                         f"{self.info.last_error or 'no error reported'}",
@@ -433,11 +434,11 @@ class AsyncSandbox:
                     )
                 pending = f"sandbox {self.id} stuck in {status}"
                 await asyncio.sleep(delay)
-                delay = min(delay * 2, 2.0)
+                delay = min(delay * 2, READY_POLL_MAX)
                 await self.refresh()
 
             pending = f"sandbox {self.id} data plane"
-            delay = 0.1
+            delay = READY_POLL_INITIAL
             while True:
                 try:
                     await self._access.grant(force=True)
@@ -451,7 +452,7 @@ class AsyncSandbox:
                     detail = str(err)
                 pending = f"sandbox {self.id} data plane: {detail}"
                 await asyncio.sleep(delay)
-                delay = min(delay * 2, 2.0)
+                delay = min(delay * 2, READY_POLL_MAX)
 
         task = asyncio.create_task(probe_until_ready())
         try:
@@ -488,15 +489,13 @@ class AsyncSandbox:
             await self._client._control(
                 "delete_sandbox",
                 cpb.DeleteSandboxRequest(id=self.id),
-                idempotent=True,
-                extra_headers=_idempotency_headers(),
             )
         except NotFoundError:
             pass
         self._client._forget(self.id)
 
     async def _lifecycle(self, method: str, request_cls: Any) -> SandboxInfo:
-        resp = await self._client._control(method, request_cls(id=self.id), idempotent=True)
+        resp = await self._client._control(method, request_cls(id=self.id))
         self._proto = resp.sandbox
         return self.info
 
@@ -517,18 +516,15 @@ class AsyncSandbox:
         name: str | None = None,
         *,
         wait: bool = True,
-        timeout: float = 900,  # noqa: ASYNC109
+        timeout: float = SNAPSHOT_TIMEOUT,  # noqa: ASYNC109
     ) -> SnapshotInfo:
         """Snapshot the running sandbox (it keeps running afterwards)."""
-        headers = _idempotency_headers()
         resp = await self._client._control(
             "create_snapshot",
             cpb.CreateSnapshotRequest(
                 id=self.id, display_name=name or f"snap-{uuid.uuid4().hex[:8]}"
             ),
-            idempotent=True,
             timeout=timeout,
-            extra_headers=headers,
         )
         snap = SnapshotInfo.from_proto(resp.snapshot)
         deadline = time.monotonic() + timeout
@@ -538,16 +534,13 @@ class AsyncSandbox:
         return snap
 
     async def snapshots(self) -> list[SnapshotInfo]:
-        resp = await self._client._control(
-            "list_snapshots", cpb.ListSnapshotsRequest(id=self.id), idempotent=True
-        )
+        resp = await self._client._control("list_snapshots", cpb.ListSnapshotsRequest(id=self.id))
         return [SnapshotInfo.from_proto(s) for s in resp.snapshots]
 
     async def delete_snapshot(self, snapshot_id: str) -> None:
         await self._client._control(
             "delete_snapshot",
             cpb.DeleteSnapshotRequest(id=self.id, snapshot_id=snapshot_id),
-            idempotent=True,
         )
 
     async def kill(self) -> SandboxInfo:
@@ -557,7 +550,7 @@ class AsyncSandbox:
     async def terminal_url(self) -> str:
         """Short-lived browser terminal URL (empty when unavailable)."""
         resp = await self._client._control(
-            "get_terminal_url", cpb.GetTerminalUrlRequest(id=self.id), idempotent=True
+            "get_terminal_url", cpb.GetTerminalUrlRequest(id=self.id)
         )
         return resp.url
 
@@ -566,7 +559,6 @@ class AsyncSandbox:
         resp = await self._client._control(
             "create_preview_code",
             cpb.CreatePreviewCodeRequest(id=self.id, port=port, path=path, ttl_seconds=ttl_seconds),
-            idempotent=False,
         )
         return PreviewCode(resp.url, resp.handoff_url, resp.base_url, resp.code, resp.expires_at)
 
@@ -575,7 +567,6 @@ class AsyncSandbox:
         resp = await self._client._control(
             "share_port",
             cpb.SharePortRequest(id=self.id, port=port, policy=policy),
-            idempotent=True,
         )
         self._proto = resp.sandbox
         return self.info
@@ -619,15 +610,13 @@ class AsyncSandbox:
             request.set_labels = True
         if not changed:
             raise ValueError("nothing to update; pass at least one field")
-        resp = await self._client._control("update_sandbox", request, idempotent=False)
+        resp = await self._client._control("update_sandbox", request)
         self._proto = resp.sandbox
         return self.info
 
     async def sync_ssh_keys(self) -> SandboxInfo:
         """Push the organization's SSH keys into the sandbox."""
-        resp = await self._client._control(
-            "sync_ssh_keys", cpb.SyncSshKeysRequest(id=self.id), idempotent=True
-        )
+        resp = await self._client._control("sync_ssh_keys", cpb.SyncSshKeysRequest(id=self.id))
         self._proto = resp.sandbox
         return self.info
 
@@ -657,7 +646,6 @@ class AsyncSandbox:
                 protocol=protocols[protocol],
                 access_policy=policies[access],
             ),
-            idempotent=False,
         )
         self._proto = resp.sandbox
         return self.info
@@ -690,7 +678,6 @@ class AsyncSandbox:
                 cursor=cursor,
                 histogram_buckets=histogram_buckets,
             ),
-            idempotent=True,
         )
         return LogPage(
             records=[
@@ -713,7 +700,6 @@ class AsyncSandbox:
         resp = await self._client._control(
             "get_metrics",
             cpb.GetMetricsRequest(id=self.id, **{"from": start}, to=end, step=step),
-            idempotent=True,
         )
         return json.loads(resp.metrics_json) if resp.metrics_json else None
 
@@ -722,7 +708,6 @@ class AsyncSandbox:
         resp = await self._client._control(
             "create_tunnel_access",
             cpb.CreateTunnelAccessRequest(id=self.id, ttl_seconds=ttl_seconds),
-            idempotent=False,
         )
         return TunnelAccess(resp.ws_url, resp.token, resp.expires_at)
 
@@ -731,7 +716,6 @@ class AsyncSandbox:
         resp = await self._client._control(
             "create_desktop_access",
             cpb.CreateDesktopAccessRequest(id=self.id, display=display),
-            idempotent=False,
         )
         return DesktopAccess(
             resp.token,
@@ -754,7 +738,6 @@ class AsyncSandbox:
                 viewport_width=viewport[0],
                 viewport_height=viewport[1],
             ),
-            idempotent=False,
         )
         return DesktopFork(
             resp.token,
@@ -770,7 +753,6 @@ class AsyncSandbox:
         resp = await self._client._control(
             "close_desktop_fork",
             cpb.CloseDesktopForkRequest(id=self.id, display=display, owner_token=owner_token),
-            idempotent=False,
         )
         return DesktopFork(
             resp.token,
@@ -788,7 +770,6 @@ class AsyncSandbox:
         resp = await self._client._control(
             "list_logs",
             cpb.ListLogsRequest(id=self.id, limit=limit, service=service, source=source),
-            idempotent=True,
         )
         return [LogEntry(e.timestamp, e.service, e.message) for e in resp.entries]
 
@@ -814,7 +795,7 @@ class AsyncSandbox:
 
     async def events(self, *, limit: int = 0) -> list[SandboxEvent]:
         resp = await self._client._control(
-            "list_events", cpb.ListEventsRequest(id=self.id, limit=limit), idempotent=True
+            "list_events", cpb.ListEventsRequest(id=self.id, limit=limit)
         )
         return [
             SandboxEvent(e.id, e.type, e.status, e.source, e.timestamp, e.message)
@@ -823,15 +804,12 @@ class AsyncSandbox:
 
     async def clone(self, name: str | None = None, *, wait: bool = True) -> AsyncSandbox:
         """Copy this sandbox (memory and disk) into a new one."""
-        headers = _idempotency_headers()
         resp = await self._client._control(
             "clone_sandbox",
             cpb.CloneSandboxRequest(
                 id=self.id, name=name or f"{self.info.name}-clone-{uuid.uuid4().hex[:6]}"
             ),
-            idempotent=True,
             timeout=self._client.options.ready_timeout,
-            extra_headers=headers,
         )
         sb = self._client._track(AsyncSandbox(self._client, resp.sandbox))
         return await sb._ready_or_destroy() if wait else sb
@@ -845,9 +823,7 @@ class AsyncSandbox:
             ipb.InternetPolicyRequest(
                 sandbox_id=self.id, json=policy.to_json() if policy else "null"
             ),
-            idempotent=True,
             service="policies",
-            extra_headers=_idempotency_headers(),
         )
 
 
@@ -904,17 +880,16 @@ class AsyncSandboxes:
         resp = await self._client._control(
             "create_sandbox",
             req,
-            idempotent=True,
             timeout=self._client.options.ready_timeout,
-            extra_headers=_idempotency_headers(idempotency_key),
+            idempotency_key=idempotency_key,
         )
         sb = self._client._track(AsyncSandbox(self._client, resp.sandbox), ephemeral=ephemeral)
         return await sb._ready_or_destroy() if wait else sb
 
     async def create_many(self, count: int, **kwargs: Any) -> list[AsyncSandbox]:
         """Create ``count`` identical sandboxes in one server request; all or nothing."""
-        if count < 1 or count > 64:
-            raise ValueError("count must be between 1 and 64")
+        if count < 1 or count > MAX_GROUP_SIZE:
+            raise ValueError(f"count must be between 1 and {MAX_GROUP_SIZE}")
         name = kwargs.pop("name", None) or f"grp-{uuid.uuid4().hex[:8]}"
         source = _resolve_source(kwargs.pop("template", None), kwargs.pop("source", None))
         wait = kwargs.pop("wait", True)
@@ -943,9 +918,8 @@ class AsyncSandboxes:
         response = await self._client._control(
             "create_sandbox",
             req,
-            idempotent=True,
             timeout=self._client.options.ready_timeout,
-            extra_headers=_idempotency_headers(key),
+            idempotency_key=key,
         )
         protos = list(response.sandboxes)
         if not protos and response.sandbox.id:
@@ -997,9 +971,9 @@ class AsyncSandboxes:
         if ttl is not None and not ephemeral:
             raise ValueError("ttl= needs ephemeral=True")
         if ephemeral:
-            ttl = DEFAULT_TTL if ttl is None else int(ttl)
-            if not 1 <= ttl <= MAX_TTL:
-                raise ValueError(f"ttl must be between 1 and {MAX_TTL} seconds")
+            ttl = DEFAULT_TTL_SECONDS if ttl is None else int(ttl)
+            if not 1 <= ttl <= MAX_TTL_SECONDS:
+                raise ValueError(f"ttl must be between 1 and {MAX_TTL_SECONDS} seconds")
             all_labels[EPHEMERAL_LABEL] = "true"
             all_labels[TTL_LABEL] = str(ttl)
         req = cpb.CreateSandboxRequest(
@@ -1020,9 +994,7 @@ class AsyncSandboxes:
         return req
 
     async def get(self, sandbox_id: str, *, wait: bool = False) -> AsyncSandbox:
-        resp = await self._client._control(
-            "get_sandbox", cpb.GetSandboxRequest(id=sandbox_id), idempotent=True
-        )
+        resp = await self._client._control("get_sandbox", cpb.GetSandboxRequest(id=sandbox_id))
         sb = AsyncSandbox(self._client, resp.sandbox)
         return await sb.wait_ready() if wait else sb
 
@@ -1033,7 +1005,6 @@ class AsyncSandboxes:
             resp = await self._client._control(
                 "list_sandboxes",
                 cpb.ListSandboxesRequest(limit=min(limit - len(out), 100), cursor=cursor),
-                idempotent=True,
             )
             out.extend(SandboxInfo.from_proto(s) for s in resp.sandboxes)
             cursor = resp.next_cursor
@@ -1049,8 +1020,3 @@ def _resolve_source(template: str | None, source: Source | None) -> Source:
     if source is None:
         raise ValueError("a template is required: create(template='<template id>')")
     return source
-
-
-def _idempotency_headers(key: str | None = None) -> dict[str, str]:
-    """One key per logical mutation; retries reuse it so the server replays the result."""
-    return {"Idempotency-Key": key or str(uuid.uuid4())}

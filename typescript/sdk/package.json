@@ -1,8 +1,17 @@
 {
   "name": "@zeish/sdk",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "TypeScript SDK for Zeish microVM sandboxes",
   "license": "Apache-2.0",
+  "homepage": "https://zei.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zeishdev/sdk.git",
+    "directory": "typescript/sdk"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -22,6 +31,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && npm run build",
     "generate": "bash ./generate.sh",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

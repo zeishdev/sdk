@@ -4,6 +4,8 @@ One behavioural spec for every Zeish SDK. Scenarios are data (`scenarios/*.yaml`
 SDK has a small runner that maps steps onto its own core API. A behaviour change is made
 here first, and every SDK's CI fails until it conforms. See `docs/sdk-architecture.md` §3.
 
+Defaults, error kinds, retry rules and the list of operations are in [`../spec`](../spec).
+
 ## Targets
 
 | `ZEISH_CONFORMANCE_TARGET` | What runs                                                                                                                      | When                         |

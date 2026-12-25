@@ -1,0 +1,124 @@
+name: release
+
+# Publishes zeish and harbor-zeish to PyPI and @zeish/sdk to npm. Runs in the public
+# mirror (zeishdev/sdk); this folder is ignored in zeishdev/cloud, where the file is edited.
+#
+# No tokens are stored: PyPI and npm trust this file by name (release.yml) together with the
+# environments `pypi` and `npm`. Renaming any of them stops publishing until the package
+# settings on pypi.org and npmjs.com are changed too.
+#
+# Versions already published are skipped, so a run that failed halfway can be repeated.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Check that every package has the same version
+        id: version
+        run: |
+          version=$(node -p "require('./typescript/sdk/package.json').version")
+          grep -qx "version = \"$version\"" python/zeish/pyproject.toml
+          grep -qx "version = \"$version\"" python/harbor-zeish/pyproject.toml
+          grep -qx "VERSION = \"$version\"" python/zeish/src/zeish/_version.py
+          grep -qx "export const VERSION = '$version';" typescript/sdk/src/version.ts
+          grep -qx "## $version" CHANGELOG.md
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Test and pack the TypeScript SDK
+        working-directory: typescript/sdk
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          mkdir -p "$GITHUB_WORKSPACE/dist/npm"
+          npm pack --pack-destination "$GITHUB_WORKSPACE/dist/npm"
+
+      - name: Test and build the Python packages
+        working-directory: python
+        run: |
+          for package in zeish harbor-zeish; do
+            uv run --locked --all-packages --python 3.12 --directory "$package" pytest -q
+            uv build --package "$package" --out-dir "$GITHUB_WORKSPACE/dist/$package"
+          done
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+    strategy:
+      # harbor-zeish needs zeish, so zeish goes first.
+      max-parallel: 1
+      matrix:
+        package: [zeish, harbor-zeish]
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/${{ matrix.package }}/
+          skip-existing: true
+
+  npm:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      # Trusted publishing needs npm 11.5.1 or later, which comes with Node 24.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if [ "$(npm view "@zeish/sdk@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+            echo "@zeish/sdk $VERSION is already on npm"
+          else
+            npm publish "./dist/npm/zeish-sdk-$VERSION.tgz"
+          fi

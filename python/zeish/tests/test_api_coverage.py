@@ -1,11 +1,12 @@
 """Fails when a protobuf method has no SDK caller and no stated reason to be left out.
 
-Modelled on ``cmd/zeishctl/src/coverage.rs``. Callers name the control method as a
-string (``"stop_sandbox"``) or call the generated stub (``.run(``).
+The reasons are in ``sdks/spec/spec.json``, shared with the other clients. Callers name the
+control method as a string (``"stop_sandbox"``) or call the generated stub (``.run(``).
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -15,38 +16,8 @@ ROOT = Path(__file__).resolve().parents[4]
 PROTO = ROOT / "packages" / "sandbox-sdk" / "proto"
 SRC = Path(__file__).resolve().parents[1] / "src" / "zeish"
 
-# Whole services the SDK deliberately does not call.
-SKIPPED_SERVICES = {
-    "AdminService": "Superadmin only.",
-    "McpGuestControlService": "Served by the guest for the platform's own MCP supervisor.",
-    "McpControlService": "Declared in the schema, but neither apps/api nor sandboxd serves it.",
-    "AppService": "Serves the zeishctl installer and the dashboard banner; not an agent workflow.",
-    "SandboxSessionService": "Hand fencing for external harnesses; apps/api does not serve it.",
-}
-
-# Single methods the SDK deliberately does not call.
-SKIPPED_METHODS = {
-    "TemplateService.AdminUpdateTemplate": "Platform operator action.",
-    "BillingService.ClosePeriod": "Platform operator action.",
-    "AuthService.Logout": "Ends a dashboard cookie session; the SDK authenticates with API keys.",
-    "FilesService.ListDirectory": "Duplicate of the sandbox data plane behind `sandbox.files`.",
-    "FilesService.ReadFile": "Duplicate of the sandbox data plane behind `sandbox.files`.",
-    "FilesService.WriteFile": "Duplicate of the sandbox data plane behind `sandbox.files`.",
-    "SandboxDataService.ReadFile": "Unary form; `sandbox.files.read` uses ReadFileStream.",
-    "SandboxDataService.WriteFile": "Unary form; `sandbox.files.write` uses WriteFileStream.",
-    "SupportService.AdminListTickets": "Superadmin only.",
-    "SupportService.AdminGetTicket": "Superadmin only.",
-    "SupportService.AdminReplyTicket": "Superadmin only.",
-    "SupportService.AdminSetTicketStatus": "Superadmin only.",
-    "SupportService.AdminGetOperations": "Superadmin only.",
-    "SupportService.AdminQueryLogs": "Superadmin only.",
-}
-
-# Methods the SDK does not wrap yet. Shrink-only: wrapping one makes the test fail
-# until it is deleted from here, so the list cannot go stale.
-NOT_YET_WRAPPED = {
-    "SandboxControlService": {"GetLiveMetrics", "ListLiveMetrics"},
-}  # fmt: skip
+SPEC = json.loads((ROOT / "sdks" / "spec" / "spec.json").read_text()) if PROTO.is_dir() else {}
+GENERATED = {"_proto_ref.py", "_spec.py"}
 
 
 def snake(method: str) -> str:
@@ -67,17 +38,12 @@ def rpcs() -> list[tuple[str, str]]:
 
 
 def source() -> str:
-    # Handwritten modules only; generated stubs are not callers.
-    return "".join(p.read_text() for p in SRC.glob("*.py") if p.name != "_proto_ref.py")
+    # Handwritten modules only; generated stubs and lists are not callers.
+    return "".join(p.read_text() for p in SRC.glob("*.py") if p.name not in GENERATED)
 
 
 def called(src: str, method: str) -> bool:
     return f'"{snake(method)}"' in src or f".{snake(method)}(" in src
-
-
-def pending(service: str, method: str) -> bool:
-    listed = NOT_YET_WRAPPED.get(service, set())
-    return "*" in listed or method in listed
 
 
 @pytest.mark.skipif(not PROTO.is_dir(), reason="only the repository checkout has the schema")
@@ -87,13 +53,13 @@ def test_every_user_facing_rpc_has_a_caller() -> None:
     assert len(methods) > 100, f"only {len(methods)} methods found"
     missing, stale = [], []
     for service, method in methods:
-        if service in SKIPPED_SERVICES or f"{service}.{method}" in SKIPPED_METHODS:
+        if service in SPEC["not_called"] or f"{service}.{method}" in SPEC["not_called"]:
             continue
         has = called(src, method)
-        if pending(service, method):
+        if f"{service}.{method}" in SPEC["not_yet_wrapped"]:
             if has:
                 stale.append(f"{service}.{method}")
         elif not has:
             missing.append(f"{service}.{method}")
     assert not missing, f"no Python SDK caller for: {missing}"
-    assert not stale, f"now wrapped; remove from NOT_YET_WRAPPED: {stale}"
+    assert not stale, f"now wrapped; remove from not_yet_wrapped in spec.json: {stale}"

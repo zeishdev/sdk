@@ -2,6 +2,25 @@
 
 `zeish`, `@zeish/sdk` and `harbor-zeish` share one version number.
 
+## 0.3.0
+
+Python, TypeScript and `zeishctl` now take their defaults, error mapping and retry rules from
+one shared definition. Tests fail if an operation or argument exists in only one of the SDKs.
+
+### Changed
+
+- Creating a volume or network, and setting an internet policy with `internet_policies.set` /
+  `internetPolicies.set`, is retried after a temporary failure. An idempotency key keeps a
+  retry from creating a second one.
+- `PROTO_REF` is a hash of the API definitions. SDKs that speak the same API have the same
+  value.
+
+### Added
+
+- Python: `PathNotFoundError`, raised when a path to download does not exist. It is a
+  `NotFoundError` and still a `FileNotFoundError`.
+- Python: `files.read_text`.
+
 ## 0.2.1
 
 ### Fixed

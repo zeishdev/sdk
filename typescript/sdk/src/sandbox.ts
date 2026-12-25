@@ -50,13 +50,18 @@ import {
 import { Exec } from './exec.js';
 import { Desktop } from './desktop.js';
 import { Artifacts, Files } from './files.js';
+import {
+  DEFAULT_TTL_SECONDS,
+  EPHEMERAL_LABEL,
+  MAX_GROUP_SIZE,
+  MAX_TTL_SECONDS,
+  READY_POLL_INITIAL_MS,
+  READY_POLL_MAX_MS,
+  SNAPSHOT_TIMEOUT_MS,
+  TERMINAL_STATES,
+  TTL_LABEL,
+} from './spec.js';
 import { sleep } from './transport.js';
-
-const TERMINAL = new Set(['failed', 'destroying', 'destroyed']);
-export const EPHEMERAL_LABEL = 'zeish.dev/ephemeral';
-export const TTL_LABEL = 'zeish.dev/ttl-seconds';
-export const DEFAULT_TTL = 3600;
-export const MAX_TTL = 86400;
 
 // -- models ---------------------------------------------------------------------------
 
@@ -248,11 +253,6 @@ function snapshotInfo(s: Snapshot): SnapshotInfo {
   };
 }
 
-/** One key per logical mutation; retries reuse it so the server replays the result. */
-function idempotencyHeaders(key?: string): Record<string, string> {
-  return { 'Idempotency-Key': key ?? randomUUID() };
-}
-
 // -- sandbox --------------------------------------------------------------------------
 
 /** A sandbox handle. `await using sb = ...` destroys it on scope exit. */
@@ -293,11 +293,8 @@ export class Sandbox {
   }
 
   async refresh(): Promise<SandboxInfo> {
-    const resp = await this.client.control(
-      'get_sandbox',
-      o =>
-        this.client.backend.control.getSandbox(create(GetSandboxRequestSchema, { id: this.id }), o),
-      { idempotent: true }
+    const resp = await this.client.control('get_sandbox', o =>
+      this.client.backend.control.getSandbox(create(GetSandboxRequestSchema, { id: this.id }), o)
     );
     this.current = resp.sandbox!;
     return this.info;
@@ -310,10 +307,10 @@ export class Sandbox {
     let cancelled = false;
 
     const probeUntilReady = async (): Promise<this> => {
-      let delay = 100;
+      let delay = READY_POLL_INITIAL_MS;
       let status: string;
       while ((status = this.info.status) !== 'running') {
-        if (TERMINAL.has(status)) {
+        if (TERMINAL_STATES.has(status)) {
           throw new InvalidRequestError(
             `sandbox ${this.id} is ${status}: ${this.info.lastError || 'no error reported'}`,
             { code: 'failed_precondition' }
@@ -322,11 +319,11 @@ export class Sandbox {
         pending = `sandbox ${this.id} stuck in ${status}`;
         await sleep(delay);
         if (cancelled) throw new ReadyTimeoutError(`timed out waiting: ${pending}`);
-        delay = Math.min(delay * 2, 2000);
+        delay = Math.min(delay * 2, READY_POLL_MAX_MS);
         await this.refresh();
       }
       pending = `sandbox ${this.id} data plane`;
-      delay = 100;
+      delay = READY_POLL_INITIAL_MS;
       for (;;) {
         let detail: string;
         try {
@@ -350,7 +347,7 @@ export class Sandbox {
         pending = `sandbox ${this.id} data plane: ${detail}`;
         await sleep(delay);
         if (cancelled) throw new ReadyTimeoutError(`timed out waiting: ${pending}`);
-        delay = Math.min(delay * 2, 2000);
+        delay = Math.min(delay * 2, READY_POLL_MAX_MS);
       }
     };
 
@@ -390,14 +387,11 @@ export class Sandbox {
   /** Delete the sandbox. Deleting one that's already gone is not an error. */
   async destroy(): Promise<void> {
     try {
-      await this.client.control(
-        'delete_sandbox',
-        o =>
-          this.client.backend.control.deleteSandbox(
-            create(DeleteSandboxRequestSchema, { id: this.id }),
-            o
-          ),
-        { idempotent: true, headers: idempotencyHeaders() }
+      await this.client.control('delete_sandbox', o =>
+        this.client.backend.control.deleteSandbox(
+          create(DeleteSandboxRequestSchema, { id: this.id }),
+          o
+        )
       );
     } catch (error) {
       if (!(error instanceof NotFoundError)) throw error;
@@ -437,10 +431,9 @@ export class Sandbox {
 
   private async lifecycle(
     context: string,
-    fn: (o: import('./transport.js').CallOptions) => Promise<{ sandbox?: ProtoSandbox }>,
-    idempotent = true
+    fn: (o: import('./transport.js').CallOptions) => Promise<{ sandbox?: ProtoSandbox }>
   ): Promise<SandboxInfo> {
-    const resp = await this.client.control(context, fn, { idempotent });
+    const resp = await this.client.control(context, fn);
     if (resp.sandbox) this.current = resp.sandbox;
     return this.info;
   }
@@ -450,7 +443,7 @@ export class Sandbox {
     name?: string,
     options: { wait?: boolean; timeoutMs?: number } = {}
   ): Promise<SnapshotInfo> {
-    const timeoutMs = options.timeoutMs ?? 900_000;
+    const timeoutMs = options.timeoutMs ?? SNAPSHOT_TIMEOUT_MS;
     const resp = await this.client.control(
       'create_snapshot',
       o =>
@@ -461,7 +454,7 @@ export class Sandbox {
           }),
           o
         ),
-      { idempotent: true, timeoutMs, headers: idempotencyHeaders() }
+      { timeoutMs }
     );
     let snap = snapshotInfo(resp.snapshot!);
     const deadline = Date.now() + timeoutMs;
@@ -475,27 +468,21 @@ export class Sandbox {
   }
 
   async snapshots(): Promise<SnapshotInfo[]> {
-    const resp = await this.client.control(
-      'list_snapshots',
-      o =>
-        this.client.backend.control.listSnapshots(
-          create(ListSnapshotsRequestSchema, { id: this.id }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.client.control('list_snapshots', o =>
+      this.client.backend.control.listSnapshots(
+        create(ListSnapshotsRequestSchema, { id: this.id }),
+        o
+      )
     );
     return resp.snapshots.map(snapshotInfo);
   }
 
   async deleteSnapshot(snapshotId: string): Promise<void> {
-    await this.client.control(
-      'delete_snapshot',
-      o =>
-        this.client.backend.control.deleteSnapshot(
-          create(DeleteSnapshotRequestSchema, { id: this.id, snapshotId }),
-          o
-        ),
-      { idempotent: true }
+    await this.client.control('delete_snapshot', o =>
+      this.client.backend.control.deleteSnapshot(
+        create(DeleteSnapshotRequestSchema, { id: this.id, snapshotId }),
+        o
+      )
     );
   }
 
@@ -508,14 +495,11 @@ export class Sandbox {
 
   /** Short-lived browser terminal URL (empty when unavailable). */
   async terminalUrl(): Promise<string> {
-    const resp = await this.client.control(
-      'get_terminal_url',
-      o =>
-        this.client.backend.control.getTerminalUrl(
-          create(GetTerminalUrlRequestSchema, { id: this.id }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.client.control('get_terminal_url', o =>
+      this.client.backend.control.getTerminalUrl(
+        create(GetTerminalUrlRequestSchema, { id: this.id }),
+        o
+      )
     );
     return resp.url;
   }
@@ -525,19 +509,16 @@ export class Sandbox {
     port: number,
     options: { path?: string; ttlSeconds?: number } = {}
   ): Promise<PreviewCode> {
-    const resp = await this.client.control(
-      'create_preview_code',
-      o =>
-        this.client.backend.control.createPreviewCode(
-          create(CreatePreviewCodeRequestSchema, {
-            id: this.id,
-            port,
-            path: options.path ?? '',
-            ttlSeconds: options.ttlSeconds ?? 0,
-          }),
-          o
-        ),
-      { idempotent: false }
+    const resp = await this.client.control('create_preview_code', o =>
+      this.client.backend.control.createPreviewCode(
+        create(CreatePreviewCodeRequestSchema, {
+          id: this.id,
+          port,
+          path: options.path ?? '',
+          ttlSeconds: options.ttlSeconds ?? 0,
+        }),
+        o
+      )
     );
     return {
       url: resp.url,
@@ -580,11 +561,7 @@ export class Sandbox {
       labels: options.labels,
       setLabels: options.labels !== undefined,
     });
-    return this.lifecycle(
-      'update_sandbox',
-      o => this.client.backend.control.updateSandbox(req, o),
-      false
-    );
+    return this.lifecycle('update_sandbox', o => this.client.backend.control.updateSandbox(req, o));
   }
 
   /** Push the organization's SSH keys into the sandbox. */
@@ -614,7 +591,7 @@ export class Sandbox {
       protocol: protocol === 'udp' ? IngressProtocol.UDP : IngressProtocol.TCP,
       accessPolicy: access === 'public' ? IngressAccessPolicy.PUBLIC : IngressAccessPolicy.ORG,
     });
-    return this.lifecycle('add_port', o => this.client.backend.control.addPort(req, o), false);
+    return this.lifecycle('add_port', o => this.client.backend.control.addPort(req, o));
   }
 
   /**
@@ -643,10 +620,8 @@ export class Sandbox {
       cursor: options.cursor ?? '',
       histogramBuckets: options.histogramBuckets ?? 0,
     });
-    const resp = await this.client.control(
-      'query_logs',
-      o => this.client.backend.control.queryLogs(req, o),
-      { idempotent: true }
+    const resp = await this.client.control('query_logs', o =>
+      this.client.backend.control.queryLogs(req, o)
     );
     return {
       records: resp.records.map(r => ({
@@ -680,10 +655,8 @@ export class Sandbox {
       to: options.to ?? '',
       step: options.step ?? '',
     });
-    const resp = await this.client.control(
-      'get_metrics',
-      o => this.client.backend.control.getMetrics(req, o),
-      { idempotent: true }
+    const resp = await this.client.control('get_metrics', o =>
+      this.client.backend.control.getMetrics(req, o)
     );
     return resp.metricsJson ? JSON.parse(resp.metricsJson) : null;
   }
@@ -694,10 +667,8 @@ export class Sandbox {
       id: this.id,
       ttlSeconds: options.ttlSeconds ?? 0,
     });
-    const r = await this.client.control(
-      'create_tunnel_access',
-      o => this.client.backend.control.createTunnelAccess(req, o),
-      { idempotent: false }
+    const r = await this.client.control('create_tunnel_access', o =>
+      this.client.backend.control.createTunnelAccess(req, o)
     );
     return { wsUrl: r.wsUrl, token: r.token, expiresAt: r.expiresAt };
   }
@@ -705,10 +676,8 @@ export class Sandbox {
   /** Credentials for the sandbox desktop. `display` defaults to "d1". */
   async desktopAccess(display = ''): Promise<DesktopAccess> {
     const req = create(CreateDesktopAccessRequestSchema, { id: this.id, display });
-    const r = await this.client.control(
-      'create_desktop_access',
-      o => this.client.backend.control.createDesktopAccess(req, o),
-      { idempotent: false }
+    const r = await this.client.control('create_desktop_access', o =>
+      this.client.backend.control.createDesktopAccess(req, o)
     );
     return {
       token: r.token,
@@ -730,10 +699,8 @@ export class Sandbox {
       viewportWidth: options.viewportWidth ?? 0,
       viewportHeight: options.viewportHeight ?? 0,
     });
-    const r = await this.client.control(
-      'open_desktop_fork',
-      o => this.client.backend.control.openDesktopFork(req, o),
-      { idempotent: false }
+    const r = await this.client.control('open_desktop_fork', o =>
+      this.client.backend.control.openDesktopFork(req, o)
     );
     return {
       token: r.token,
@@ -748,10 +715,8 @@ export class Sandbox {
 
   async closeDesktopFork(display: string, ownerToken: string): Promise<DesktopFork> {
     const req = create(CloseDesktopForkRequestSchema, { id: this.id, display, ownerToken });
-    const r = await this.client.control(
-      'close_desktop_fork',
-      o => this.client.backend.control.closeDesktopFork(req, o),
-      { idempotent: false }
+    const r = await this.client.control('close_desktop_fork', o =>
+      this.client.backend.control.closeDesktopFork(req, o)
     );
     return {
       token: r.token,
@@ -798,19 +763,16 @@ export class Sandbox {
   async logs(
     options: { limit?: number; service?: string; source?: string } = {}
   ): Promise<LogEntry[]> {
-    const resp = await this.client.control(
-      'list_logs',
-      o =>
-        this.client.backend.control.listLogs(
-          create(ListLogsRequestSchema, {
-            id: this.id,
-            limit: options.limit ?? 0,
-            service: options.service ?? '',
-            source: options.source ?? '',
-          }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.client.control('list_logs', o =>
+      this.client.backend.control.listLogs(
+        create(ListLogsRequestSchema, {
+          id: this.id,
+          limit: options.limit ?? 0,
+          service: options.service ?? '',
+          source: options.source ?? '',
+        }),
+        o
+      )
     );
     return resp.entries.map(e => ({
       timestamp: e.timestamp,
@@ -820,14 +782,11 @@ export class Sandbox {
   }
 
   async events(options: { limit?: number } = {}): Promise<SandboxEvent[]> {
-    const resp = await this.client.control(
-      'list_events',
-      o =>
-        this.client.backend.control.listEvents(
-          create(ListEventsRequestSchema, { id: this.id, limit: options.limit ?? 0 }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.client.control('list_events', o =>
+      this.client.backend.control.listEvents(
+        create(ListEventsRequestSchema, { id: this.id, limit: options.limit ?? 0 }),
+        o
+      )
     );
     return resp.events.map(e => ({
       id: e.id,
@@ -852,9 +811,7 @@ export class Sandbox {
           o
         ),
       {
-        idempotent: true,
         timeoutMs: this.client.options.readyTimeoutMs,
-        headers: idempotencyHeaders(),
       }
     );
     const sb = this.client.track(new Sandbox(this.client, resp.sandbox!));
@@ -868,17 +825,14 @@ export class Sandbox {
 
   /** Set this sandbox's egress rule; `null` inherits the template/org rule. */
   async setInternetPolicy(policy: InternetPolicy | null): Promise<void> {
-    await this.client.control(
-      'update_sandbox_policy',
-      o =>
-        this.client.backend.policies.updateSandboxPolicy(
-          create(InternetPolicyRequestSchema, {
-            sandboxId: this.id,
-            json: policy ? JSON.stringify(policy) : 'null',
-          }),
-          o
-        ),
-      { idempotent: true, headers: idempotencyHeaders() }
+    await this.client.control('update_sandbox_policy', o =>
+      this.client.backend.policies.updateSandboxPolicy(
+        create(InternetPolicyRequestSchema, {
+          sandboxId: this.id,
+          json: policy ? JSON.stringify(policy) : 'null',
+        }),
+        o
+      )
     );
   }
 }
@@ -934,9 +888,8 @@ export class Sandboxes {
       'create_sandbox',
       o => this.client.backend.control.createSandbox(request, o),
       {
-        idempotent: true,
         timeoutMs: this.client.options.readyTimeoutMs,
-        headers: idempotencyHeaders(options.idempotencyKey),
+        idempotencyKey: options.idempotencyKey,
       }
     );
     const sb = this.client.track(new Sandbox(this.client, resp.sandbox!), {
@@ -947,8 +900,8 @@ export class Sandboxes {
 
   /** Create `count` identical sandboxes in one server request; all or nothing. */
   async createMany(count: number, options: CreateOptions): Promise<Sandbox[]> {
-    if (!Number.isInteger(count) || count < 1 || count > 64)
-      throw new RangeError('count must be between 1 and 64');
+    if (!Number.isInteger(count) || count < 1 || count > MAX_GROUP_SIZE)
+      throw new RangeError(`count must be between 1 and ${MAX_GROUP_SIZE}`);
     const source = resolveSource(options.template, options.source);
     if (options.internet) {
       throw new NotSupportedError(
@@ -966,9 +919,8 @@ export class Sandboxes {
       'create_sandbox',
       o => this.client.backend.control.createSandbox(request, o),
       {
-        idempotent: true,
         timeoutMs: this.client.options.readyTimeoutMs,
-        headers: idempotencyHeaders(options.idempotencyKey),
+        idempotencyKey: options.idempotencyKey,
       }
     );
     let protos = [...response.sandboxes];
@@ -998,14 +950,8 @@ export class Sandboxes {
   }
 
   async get(sandboxId: string, options: { wait?: boolean } = {}): Promise<Sandbox> {
-    const resp = await this.client.control(
-      'get_sandbox',
-      o =>
-        this.client.backend.control.getSandbox(
-          create(GetSandboxRequestSchema, { id: sandboxId }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.client.control('get_sandbox', o =>
+      this.client.backend.control.getSandbox(create(GetSandboxRequestSchema, { id: sandboxId }), o)
     );
     const sb = new Sandbox(this.client, resp.sandbox!);
     return options.wait ? sb.waitReady() : sb;
@@ -1016,17 +962,14 @@ export class Sandboxes {
     const out: SandboxInfo[] = [];
     let cursor = '';
     for (;;) {
-      const resp = await this.client.control(
-        'list_sandboxes',
-        o =>
-          this.client.backend.control.listSandboxes(
-            create(ListSandboxesRequestSchema, {
-              limit: Math.min(limit - out.length, 100),
-              cursor,
-            }),
-            o
-          ),
-        { idempotent: true }
+      const resp = await this.client.control('list_sandboxes', o =>
+        this.client.backend.control.listSandboxes(
+          create(ListSandboxesRequestSchema, {
+            limit: Math.min(limit - out.length, 100),
+            cursor,
+          }),
+          o
+        )
       );
       out.push(...resp.sandboxes.map(sandboxInfo));
       cursor = resp.nextCursor;
@@ -1045,9 +988,9 @@ function createRequest(
   let ttl = o.ttl;
   if (ttl !== undefined && !o.ephemeral) throw new TypeError('ttl needs ephemeral: true');
   if (o.ephemeral) {
-    ttl = ttl === undefined ? DEFAULT_TTL : Math.trunc(ttl);
-    if (!(ttl >= 1 && ttl <= MAX_TTL))
-      throw new RangeError(`ttl must be between 1 and ${MAX_TTL} seconds`);
+    ttl = ttl === undefined ? DEFAULT_TTL_SECONDS : Math.trunc(ttl);
+    if (!(ttl >= 1 && ttl <= MAX_TTL_SECONDS))
+      throw new RangeError(`ttl must be between 1 and ${MAX_TTL_SECONDS} seconds`);
     labels[EPHEMERAL_LABEL] = 'true';
     labels[TTL_LABEL] = String(ttl);
   }

@@ -912,7 +912,8 @@ export type PerformActionsResponse = Message<"zeish.desktop.v1.PerformActionsRes
   log: string;
 
   /**
-   * Set when an action failed; failed_action_index identifies it.
+   * Set when an action failed; failed_action_index identifies it. An action that
+   * was interrupted because a person took control may have been done in part.
    *
    * @generated from field: string error = 7;
    */
@@ -1241,6 +1242,11 @@ export const DesktopService: GenService<{
    * a trailing screenshot plus cursor position once the display has settled.
    * Actions are never auto-retried. The target display is `PerformActionsRequest.display`
    * ("d1" default); an owned fork also requires the `x-zeish-window-owner` header.
+   *
+   * While a person has control of the display, input is refused with ABORTED and
+   * the metadata `x-zeish-error-reason: desktop-busy`. This also applies to
+   * SetClipboard, NewWindow, NavigateUrl, CloseBrowser, and PrepareBrowser when
+   * no browser is running.
    *
    * @generated from rpc zeish.desktop.v1.DesktopService.PerformActions
    */

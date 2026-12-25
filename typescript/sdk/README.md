@@ -2,11 +2,10 @@
 
 TypeScript SDK for [Zeish](https://zei.sh) microVM sandboxes. Async, Node 20 or later.
 It has the same behaviour as the Python SDK (`zeish`): both pass the shared
-[conformance suite](../../conformance).
+[conformance suite](https://github.com/zeishdev/sdk/tree/main/conformance).
 
 ```bash
-git clone https://github.com/zeishdev/sdk && cd sdk/typescript/sdk
-npm ci && npm run build
+npm install @zeish/sdk
 ```
 
 ```ts
@@ -22,11 +21,11 @@ console.log(result.stdout);
 `await using` deletes the sandbox when the scope ends. Without it, call `sandbox.destroy()`
 and `zeish.close()`.
 
-Guides: [getting started](../../docs/guides/typescript/getting-started.md),
-[running commands](../../docs/guides/typescript/running-commands.md),
-[files](../../docs/guides/typescript/files.md),
-[sandbox lifecycle](../../docs/guides/typescript/lifecycle.md) and
-[configuration and errors](../../docs/guides/typescript/configuration.md).
+Guides: [getting started](https://github.com/zeishdev/sdk/blob/main/docs/guides/typescript/getting-started.md),
+[running commands](https://github.com/zeishdev/sdk/blob/main/docs/guides/typescript/running-commands.md),
+[files](https://github.com/zeishdev/sdk/blob/main/docs/guides/typescript/files.md),
+[sandbox lifecycle](https://github.com/zeishdev/sdk/blob/main/docs/guides/typescript/lifecycle.md) and
+[configuration and errors](https://github.com/zeishdev/sdk/blob/main/docs/guides/typescript/configuration.md).
 
 ## What's in it
 

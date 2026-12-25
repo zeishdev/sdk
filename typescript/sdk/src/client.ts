@@ -1,4 +1,5 @@
 /** `Zeish`: the entry point. */
+import { randomUUID } from 'node:crypto';
 import { create } from '@bufbuild/protobuf';
 import {
   BuildContextSchema,
@@ -40,6 +41,7 @@ import { authHeaders, resolveOptions, type ResolvedOptions, type ZeishOptions } 
 import type { SandboxHost } from './sandbox.js';
 import { NotSupportedError } from './errors.js';
 import { Sandbox, Sandboxes } from './sandbox.js';
+import { RETRY_KEYED } from './spec.js';
 import { call, ConnectBackend, type Backend, type CallOptions } from './transport.js';
 
 export interface TemplateInfo {
@@ -148,27 +150,21 @@ export class Templates {
   constructor(private readonly client: Zeish) {}
 
   async get(templateId: string): Promise<TemplateInfo> {
-    const resp = await this.client.control(
-      'get_template',
-      o =>
-        this.client.backend.templates.getTemplate(
-          create(GetTemplateRequestSchema, { id: templateId }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.client.control('get_template', o =>
+      this.client.backend.templates.getTemplate(
+        create(GetTemplateRequestSchema, { id: templateId }),
+        o
+      )
     );
     return templateInfo(resp.template!);
   }
 
   async list(options: { scope?: string } = {}): Promise<TemplateInfo[]> {
-    const resp = await this.client.control(
-      'list_templates',
-      o =>
-        this.client.backend.templates.listTemplates(
-          create(ListTemplatesRequestSchema, { scope: options.scope ?? '' }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.client.control('list_templates', o =>
+      this.client.backend.templates.listTemplates(
+        create(ListTemplatesRequestSchema, { scope: options.scope ?? '' }),
+        o
+      )
     );
     return resp.templates.map(templateInfo);
   }
@@ -215,10 +211,8 @@ export class Templates {
           })
         : undefined;
     const req = create(CreateTemplateRequestSchema, { input, source });
-    const resp = await this.client.control(
-      'create_template',
-      o => this.client.backend.templates.createTemplate(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('create_template', o =>
+      this.client.backend.templates.createTemplate(req, o)
     );
     return templateInfo(resp.template!);
   }
@@ -241,40 +235,32 @@ export class Templates {
       ingress: (ingress ?? []).map(ingressMessage),
       setIngress: ingress !== undefined,
     });
-    const resp = await this.client.control(
-      'update_template',
-      o => this.client.backend.templates.updateTemplate(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('update_template', o =>
+      this.client.backend.templates.updateTemplate(req, o)
     );
     return templateInfo(resp.template!);
   }
 
   async delete(templateId: string): Promise<TemplateInfo> {
     const req = create(DeleteTemplateRequestSchema, { id: templateId });
-    const resp = await this.client.control(
-      'delete_template',
-      o => this.client.backend.templates.deleteTemplate(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('delete_template', o =>
+      this.client.backend.templates.deleteTemplate(req, o)
     );
     return templateInfo(resp.template!);
   }
 
   async versions(templateId: string): Promise<TemplateVersion[]> {
     const req = create(ListTemplateVersionsRequestSchema, { id: templateId });
-    const resp = await this.client.control(
-      'list_template_versions',
-      o => this.client.backend.templates.listTemplateVersions(req, o),
-      { idempotent: true }
+    const resp = await this.client.control('list_template_versions', o =>
+      this.client.backend.templates.listTemplateVersions(req, o)
     );
     return resp.versions.map(templateVersion);
   }
 
   async revert(templateId: string, versionId: string): Promise<TemplateInfo> {
     const req = create(RevertTemplateRequestSchema, { id: templateId, versionId });
-    const resp = await this.client.control(
-      'revert_template',
-      o => this.client.backend.templates.revertTemplate(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('revert_template', o =>
+      this.client.backend.templates.revertTemplate(req, o)
     );
     return templateInfo(resp.template!);
   }
@@ -377,12 +363,18 @@ export class Zeish implements SandboxHost {
   control<T>(
     context: string,
     fn: (options: CallOptions) => Promise<T>,
-    opts: { idempotent: boolean; timeoutMs?: number; headers?: Record<string, string> }
+    opts: { timeoutMs?: number; idempotencyKey?: string } = {}
   ): Promise<T> {
     const callOptions: CallOptions = {
-      headers: { ...authHeaders(this.options), ...opts.headers },
+      headers: {
+        ...authHeaders(this.options),
+        // One key per logical call; retries reuse it so the server replays the result.
+        ...(RETRY_KEYED.has(context) && {
+          'Idempotency-Key': opts.idempotencyKey || randomUUID(),
+        }),
+      },
       timeoutMs: opts.timeoutMs ?? this.options.requestTimeoutMs,
     };
-    return call(() => fn(callOptions), this.options, { idempotent: opts.idempotent, context });
+    return call(() => fn(callOptions), this.options, { context });
   }
 }

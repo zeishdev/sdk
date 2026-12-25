@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
-from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+
+from zeish._spec import ERROR_KINDS
 
 
 class ZeishError(Exception):
@@ -23,6 +24,13 @@ class AuthError(ZeishError):
 
 class NotFoundError(ZeishError):
     """The sandbox, snapshot, template or path does not exist."""
+
+
+class PathNotFoundError(NotFoundError, FileNotFoundError):
+    """A remote path (file or directory inside a sandbox) does not exist."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="not_found")
 
 
 class InvalidRequestError(ZeishError):
@@ -51,18 +59,13 @@ class ReadyTimeoutError(ZeishError, TimeoutError):
         super().__init__(message, code="deadline_exceeded")
 
 
-_BY_CODE: dict[Code, type[ZeishError]] = {
-    Code.UNAUTHENTICATED: AuthError,
-    Code.PERMISSION_DENIED: AuthError,
-    Code.NOT_FOUND: NotFoundError,
-    Code.INVALID_ARGUMENT: InvalidRequestError,
-    Code.FAILED_PRECONDITION: InvalidRequestError,
-    Code.ALREADY_EXISTS: InvalidRequestError,
-    Code.OUT_OF_RANGE: InvalidRequestError,
-    Code.RESOURCE_EXHAUSTED: RateLimitedError,
-    Code.UNAVAILABLE: UnavailableError,
-    Code.DEADLINE_EXCEEDED: UnavailableError,
-    Code.UNIMPLEMENTED: NotSupportedError,
+_BY_KIND: dict[str, type[ZeishError]] = {
+    "auth": AuthError,
+    "invalid_request": InvalidRequestError,
+    "not_found": NotFoundError,
+    "not_supported": NotSupportedError,
+    "rate_limited": RateLimitedError,
+    "unavailable": UnavailableError,
 }
 
 
@@ -72,7 +75,8 @@ def translate(err: ConnectError, context: str = "") -> ZeishError:
     # from ``asyncio.timeout`` and task groups.
     if isinstance(err.__cause__, asyncio.CancelledError):
         raise err.__cause__
-    cls = _BY_CODE.get(err.code, ZeishError)
+    kind = ERROR_KINDS.get(err.code.value)
+    cls = _BY_KIND[kind] if kind else ZeishError
     message = f"{context}: {err.message}" if context else err.message
     if cls is NotSupportedError:
         return NotSupportedError(message)

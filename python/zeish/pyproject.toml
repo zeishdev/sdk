@@ -1,6 +1,6 @@
 [project]
 name = "zeish"
-version = "0.2.1"
+version = "0.3.0"
 description = "Python SDK for Zeish microVM sandboxes"
 readme = "README.md"
 license = "Apache-2.0"
@@ -12,6 +12,12 @@ dependencies = [
   # Must match buf.build/connectrpc/python in ../buf.gen.yaml.
   "connect-python>=0.9.0,<0.10",
 ]
+
+[project.urls]
+Homepage = "https://zei.sh"
+Documentation = "https://github.com/zeishdev/sdk/tree/main/docs/guides"
+Repository = "https://github.com/zeishdev/sdk"
+Changelog = "https://github.com/zeishdev/sdk/blob/main/CHANGELOG.md"
 
 [build-system]
 requires = ["hatchling>=1.27"]

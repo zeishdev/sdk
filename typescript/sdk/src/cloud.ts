@@ -94,29 +94,24 @@ export class Secrets {
       o: Parameters<Parameters<Zeish['control']>[1]>[0],
       req: SecretsRequest
     ) => Promise<JsonResponse>,
-    fields: Partial<Omit<SecretsRequest, '$typeName' | '$unknown'>>,
-    idempotent = false
+    fields: Partial<Omit<SecretsRequest, '$typeName' | '$unknown'>>
   ): Promise<JsonValue> {
     const req = create(SecretsRequestSchema, fields);
-    return decode(await this.client.control(method, o => fn(o, req), { idempotent }));
+    return decode(await this.client.control(method, o => fn(o, req)));
   }
 
   async list(): Promise<JsonObject[]> {
     return (await this.send(
       'list_secrets',
       (o, r) => this.client.backend.secrets.listSecrets(r, o),
-      {},
-      true
+      {}
     )) as JsonObject[];
   }
 
   async get(secretId: string): Promise<JsonObject> {
-    return (await this.send(
-      'get_secret',
-      (o, r) => this.client.backend.secrets.getSecret(r, o),
-      { secretId },
-      true
-    )) as JsonObject;
+    return (await this.send('get_secret', (o, r) => this.client.backend.secrets.getSecret(r, o), {
+      secretId,
+    })) as JsonObject;
   }
 
   /** `provider` is `vault`, `aws_secrets_manager` or `gcp_secret_manager`; `format` is `plaintext` or `json`. */
@@ -185,8 +180,7 @@ export class Secrets {
     return (await this.send(
       'list_sandbox_secret_grants',
       (o, r) => this.client.backend.secrets.listSandboxSecretGrants(r, o),
-      { sandboxId },
-      true
+      { sandboxId }
     )) as JsonObject[];
   }
 
@@ -213,10 +207,8 @@ export class SshKeys {
   constructor(private readonly client: Zeish) {}
 
   async list(): Promise<JsonObject[]> {
-    const resp = await this.client.control(
-      'list_ssh_keys',
-      o => this.client.backend.sshKeys.listSshKeys(create(ListSshKeysRequestSchema), o),
-      { idempotent: true }
+    const resp = await this.client.control('list_ssh_keys', o =>
+      this.client.backend.sshKeys.listSshKeys(create(ListSshKeysRequestSchema), o)
     );
     return decode<JsonObject[]>(resp);
   }
@@ -224,10 +216,8 @@ export class SshKeys {
   async add(name: string, publicKey: string): Promise<JsonObject> {
     const req = create(CreateSshKeyRequestSchema, { name, publicKey });
     return decode(
-      await this.client.control(
-        'create_ssh_key',
-        o => this.client.backend.sshKeys.createSshKey(req, o),
-        { idempotent: false }
+      await this.client.control('create_ssh_key', o =>
+        this.client.backend.sshKeys.createSshKey(req, o)
       )
     );
   }
@@ -239,20 +229,16 @@ export class SshKeys {
   async createManaged(name: string): Promise<JsonObject> {
     const req = create(CreateSshKeyRequestSchema, { name, isManaged: true });
     return decode(
-      await this.client.control(
-        'create_ssh_key',
-        o => this.client.backend.sshKeys.createSshKey(req, o),
-        { idempotent: false }
+      await this.client.control('create_ssh_key', o =>
+        this.client.backend.sshKeys.createSshKey(req, o)
       )
     );
   }
 
   async delete(keyId: string): Promise<void> {
     const req = create(DeleteSshKeyRequestSchema, { id: keyId });
-    await this.client.control(
-      'delete_ssh_key',
-      o => this.client.backend.sshKeys.deleteSshKey(req, o),
-      { idempotent: false }
+    await this.client.control('delete_ssh_key', o =>
+      this.client.backend.sshKeys.deleteSshKey(req, o)
     );
   }
 }
@@ -267,19 +253,17 @@ export class ApiKeys {
       o: Parameters<Parameters<Zeish['control']>[1]>[0],
       req: ProgrammaticAccessRequest
     ) => Promise<ProgrammaticAccessResponse>,
-    fields: Partial<Omit<ProgrammaticAccessRequest, '$typeName' | '$unknown'>>,
-    idempotent = false
+    fields: Partial<Omit<ProgrammaticAccessRequest, '$typeName' | '$unknown'>>
   ): Promise<JsonValue> {
     const req = create(ProgrammaticAccessRequestSchema, fields);
-    return decode(await this.client.control(method, o => fn(o, req), { idempotent }));
+    return decode(await this.client.control(method, o => fn(o, req)));
   }
 
   async list(): Promise<JsonObject[]> {
     return (await this.send(
       'list_api_keys',
       (o, r) => this.client.backend.access.listApiKeys(r, o),
-      {},
-      true
+      {}
     )) as JsonObject[];
   }
 
@@ -310,8 +294,7 @@ export class ApiKeys {
     return (await this.send(
       'list_external_identity_mappings',
       (o, r) => this.client.backend.access.listExternalIdentityMappings(r, o),
-      { provider: options.provider ?? '' },
-      true
+      { provider: options.provider ?? '' }
     )) as JsonObject[];
   }
 
@@ -389,20 +372,16 @@ export class Networks {
   constructor(private readonly client: Zeish) {}
 
   async list(): Promise<Network[]> {
-    const resp = await this.client.control(
-      'list_networks',
-      o => this.client.backend.resources.listNetworks(create(ListNetworksRequestSchema), o),
-      { idempotent: true }
+    const resp = await this.client.control('list_networks', o =>
+      this.client.backend.resources.listNetworks(create(ListNetworksRequestSchema), o)
     );
     return resp.networks.map(network);
   }
 
   async get(networkId: string): Promise<Network> {
     const req = create(GetNetworkRequestSchema, { id: networkId });
-    const resp = await this.client.control(
-      'get_network',
-      o => this.client.backend.resources.getNetwork(req, o),
-      { idempotent: true }
+    const resp = await this.client.control('get_network', o =>
+      this.client.backend.resources.getNetwork(req, o)
     );
     return network(resp.network);
   }
@@ -410,10 +389,8 @@ export class Networks {
   async create(name: string, region: string, options: { slug?: string } = {}): Promise<Network> {
     const input = create(NetworkInputSchema, { name, region, slug: options.slug ?? '' });
     const req = create(CreateNetworkRequestSchema, { input });
-    const resp = await this.client.control(
-      'create_network',
-      o => this.client.backend.resources.createNetwork(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('create_network', o =>
+      this.client.backend.resources.createNetwork(req, o)
     );
     return network(resp.network);
   }
@@ -424,20 +401,16 @@ export class Networks {
   ): Promise<Network> {
     atLeastOne(fields);
     const req = create(UpdateNetworkRequestSchema, { id: networkId, ...fields });
-    const resp = await this.client.control(
-      'update_network',
-      o => this.client.backend.resources.updateNetwork(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('update_network', o =>
+      this.client.backend.resources.updateNetwork(req, o)
     );
     return network(resp.network);
   }
 
   async delete(networkId: string): Promise<Network> {
     const req = create(DeleteNetworkRequestSchema, { id: networkId });
-    const resp = await this.client.control(
-      'delete_network',
-      o => this.client.backend.resources.deleteNetwork(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('delete_network', o =>
+      this.client.backend.resources.deleteNetwork(req, o)
     );
     return network(resp.network);
   }
@@ -457,20 +430,16 @@ export class Volumes {
   constructor(private readonly client: Zeish) {}
 
   async list(): Promise<Volume[]> {
-    const resp = await this.client.control(
-      'list_volumes',
-      o => this.client.backend.resources.listVolumes(create(ListVolumesRequestSchema), o),
-      { idempotent: true }
+    const resp = await this.client.control('list_volumes', o =>
+      this.client.backend.resources.listVolumes(create(ListVolumesRequestSchema), o)
     );
     return resp.volumes.map(volume);
   }
 
   async get(volumeId: string): Promise<Volume> {
     const req = create(GetVolumeRequestSchema, { id: volumeId });
-    const resp = await this.client.control(
-      'get_volume',
-      o => this.client.backend.resources.getVolume(req, o),
-      { idempotent: true }
+    const resp = await this.client.control('get_volume', o =>
+      this.client.backend.resources.getVolume(req, o)
     );
     return volume(resp.volume);
   }
@@ -483,10 +452,8 @@ export class Volumes {
   ): Promise<Volume> {
     const input = create(VolumeInputSchema, { name, region, sizeGb, slug: options.slug ?? '' });
     const req = create(CreateVolumeRequestSchema, { input });
-    const resp = await this.client.control(
-      'create_volume',
-      o => this.client.backend.resources.createVolume(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('create_volume', o =>
+      this.client.backend.resources.createVolume(req, o)
     );
     return volume(resp.volume);
   }
@@ -497,10 +464,8 @@ export class Volumes {
   ): Promise<Volume> {
     atLeastOne(fields);
     const req = create(UpdateVolumeRequestSchema, { id: volumeId, ...fields });
-    const resp = await this.client.control(
-      'update_volume',
-      o => this.client.backend.resources.updateVolume(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('update_volume', o =>
+      this.client.backend.resources.updateVolume(req, o)
     );
     return volume(resp.volume);
   }
@@ -509,10 +474,8 @@ export class Volumes {
   async listFiles(volumeId: string, path = '/'): Promise<JsonValue> {
     const req = create(VolumeFilesRequestSchema, { volumeId, path });
     return decode(
-      await this.client.control(
-        'list_volume_directory',
-        o => this.client.backend.files.listVolumeDirectory(req, o),
-        { idempotent: true }
+      await this.client.control('list_volume_directory', o =>
+        this.client.backend.files.listVolumeDirectory(req, o)
       )
     );
   }
@@ -521,10 +484,8 @@ export class Volumes {
   async readFile(volumeId: string, path: string): Promise<string> {
     const req = create(VolumeFilesRequestSchema, { volumeId, path });
     const result = decode<JsonObject | null>(
-      await this.client.control(
-        'read_volume_file',
-        o => this.client.backend.files.readVolumeFile(req, o),
-        { idempotent: true }
+      await this.client.control('read_volume_file', o =>
+        this.client.backend.files.readVolumeFile(req, o)
       )
     );
     return typeof result?.content === 'string' ? result.content : '';
@@ -534,10 +495,8 @@ export class Volumes {
   async downloadLink(volumeId: string): Promise<VolumeDownloadLink> {
     const req = create(VolumeFilesRequestSchema, { volumeId });
     const body = decode<JsonObject>(
-      await this.client.control(
-        'create_volume_download_link',
-        o => this.client.backend.files.createVolumeDownloadLink(req, o),
-        { idempotent: false }
+      await this.client.control('create_volume_download_link', o =>
+        this.client.backend.files.createVolumeDownloadLink(req, o)
       )
     );
     return {
@@ -548,10 +507,8 @@ export class Volumes {
 
   async delete(volumeId: string): Promise<Volume> {
     const req = create(DeleteVolumeRequestSchema, { id: volumeId });
-    const resp = await this.client.control(
-      'delete_volume',
-      o => this.client.backend.resources.deleteVolume(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('delete_volume', o =>
+      this.client.backend.resources.deleteVolume(req, o)
     );
     return volume(resp.volume);
   }
@@ -562,10 +519,8 @@ export class Regions {
   constructor(private readonly client: Zeish) {}
 
   async list(): Promise<Region[]> {
-    const resp = await this.client.control(
-      'list_regions',
-      o => this.client.backend.resources.listRegions(create(ListRegionsRequestSchema), o),
-      { idempotent: true }
+    const resp = await this.client.control('list_regions', o =>
+      this.client.backend.resources.listRegions(create(ListRegionsRequestSchema), o)
     );
     return resp.regions.map(r => ({ id: r.id, name: r.name, location: r.location }));
   }
@@ -584,19 +539,17 @@ export class InternetPolicies {
       o: import('./transport.js').CallOptions,
       req: InternetPolicyRequest
     ) => Promise<JsonResponse>,
-    fields: Partial<Omit<InternetPolicyRequest, '$typeName' | '$unknown'>>,
-    idempotent: boolean
+    fields: Partial<Omit<InternetPolicyRequest, '$typeName' | '$unknown'>>
   ): Promise<JsonValue> {
     const req = create(InternetPolicyRequestSchema, fields);
-    return decode(await this.client.control(method, o => fn(o, req), { idempotent }));
+    return decode(await this.client.control(method, o => fn(o, req)));
   }
 
   list(): Promise<JsonValue> {
     return this.send(
       'list_policies',
       (o, r) => this.client.backend.policies.listPolicies(r, o),
-      {},
-      true
+      {}
     );
   }
 
@@ -605,27 +558,16 @@ export class InternetPolicies {
     oneLayer(target);
     const { policies } = this.client.backend;
     if (target.sandboxId) {
-      return this.send(
-        'get_sandbox_policy',
-        (o, r) => policies.getSandboxPolicy(r, o),
-        { sandboxId: target.sandboxId },
-        true
-      );
+      return this.send('get_sandbox_policy', (o, r) => policies.getSandboxPolicy(r, o), {
+        sandboxId: target.sandboxId,
+      });
     }
     if (target.templateId) {
-      return this.send(
-        'get_template_policy',
-        (o, r) => policies.getTemplatePolicy(r, o),
-        { templateId: target.templateId },
-        true
-      );
+      return this.send('get_template_policy', (o, r) => policies.getTemplatePolicy(r, o), {
+        templateId: target.templateId,
+      });
     }
-    return this.send(
-      'get_organization_policy',
-      (o, r) => policies.getOrganizationPolicy(r, o),
-      {},
-      true
-    );
+    return this.send('get_organization_policy', (o, r) => policies.getOrganizationPolicy(r, o), {});
   }
 
   /**
@@ -643,26 +585,21 @@ export class InternetPolicies {
     const json = policy === null ? 'null' : JSON.stringify(policy);
     const { policies } = this.client.backend;
     if (target.sandboxId) {
-      return this.send(
-        'update_sandbox_policy',
-        (o, r) => policies.updateSandboxPolicy(r, o),
-        { sandboxId: target.sandboxId, json },
-        false
-      );
+      return this.send('update_sandbox_policy', (o, r) => policies.updateSandboxPolicy(r, o), {
+        sandboxId: target.sandboxId,
+        json,
+      });
     }
     if (target.templateId) {
-      return this.send(
-        'update_template_policy',
-        (o, r) => policies.updateTemplatePolicy(r, o),
-        { templateId: target.templateId, json },
-        false
-      );
+      return this.send('update_template_policy', (o, r) => policies.updateTemplatePolicy(r, o), {
+        templateId: target.templateId,
+        json,
+      });
     }
     return this.send(
       'update_organization_policy',
       (o, r) => policies.updateOrganizationPolicy(r, o),
-      { json },
-      false
+      { json }
     );
   }
 }

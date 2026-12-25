@@ -7,10 +7,8 @@ import {
 } from './gen/zeish/sandbox/control/v1/control_pb.js';
 import type { ResolvedOptions } from './config.js';
 import { AuthError, NotSupportedError, translate } from './errors.js';
+import { ACCESS_SKEW_MS } from './spec.js';
 import { call, type Backend, type CallOptions, type DataPlane } from './transport.js';
-
-/** Refresh the data-plane token this long before it expires. */
-const ACCESS_SKEW_MS = 30_000;
 
 /** What sandboxes and data access need from the client. */
 export interface Host {
@@ -20,7 +18,7 @@ export interface Host {
   control<T>(
     context: string,
     fn: (options: CallOptions) => Promise<T>,
-    opts: { idempotent: boolean; timeoutMs?: number; headers?: Record<string, string> }
+    opts?: { timeoutMs?: number; idempotencyKey?: string }
   ): Promise<T>;
 }
 
@@ -63,23 +61,17 @@ export class DataAccess {
       if (force || !g || g.expiresAtMs - Date.now() < ACCESS_SKEW_MS) {
         const fetched =
           kind === 'desktop'
-            ? await this.host.control(
-                'create_desktop_access',
-                o =>
-                  this.host.backend.control.createDesktopAccess(
-                    create(CreateDesktopAccessRequestSchema, { id: this.sandboxId }),
-                    o
-                  ),
-                { idempotent: false }
+            ? await this.host.control('create_desktop_access', o =>
+                this.host.backend.control.createDesktopAccess(
+                  create(CreateDesktopAccessRequestSchema, { id: this.sandboxId }),
+                  o
+                )
               )
-            : await this.host.control(
-                'get_sandbox_access',
-                o =>
-                  this.host.backend.control.getSandboxAccess(
-                    create(GetSandboxAccessRequestSchema, { id: this.sandboxId }),
-                    o
-                  ),
-                { idempotent: true }
+            : await this.host.control('get_sandbox_access', o =>
+                this.host.backend.control.getSandboxAccess(
+                  create(GetSandboxAccessRequestSchema, { id: this.sandboxId }),
+                  o
+                )
               );
         const expires = Date.parse(fetched.expiresAt);
         g = {
@@ -104,11 +96,12 @@ export class DataAccess {
     label: string,
     fn: (plane: DataPlane, options: CallOptions) => Promise<T>,
     opts: {
-      idempotent: boolean;
+      /** False for a request that makes an otherwise safe RPC unsafe to repeat. */
+      retry?: boolean;
       rpcTimeoutMs?: number;
       desktop?: boolean;
       headers?: Record<string, string>;
-    }
+    } = {}
   ): Promise<T> {
     const timeoutMs = opts.rpcTimeoutMs ?? this.host.options.requestTimeoutMs;
     for (let attempt = 0; ; attempt++) {
@@ -117,8 +110,8 @@ export class DataAccess {
       const headers = { ...granted.headers, ...opts.headers };
       try {
         return await call(() => fn(plane, { headers, timeoutMs }), this.host.options, {
-          idempotent: opts.idempotent,
           context: label,
+          retry: opts.retry,
         });
       } catch (error) {
         if (error instanceof AuthError && attempt === 0) continue;

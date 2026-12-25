@@ -43,43 +43,34 @@ export class Organizations {
   private async send<T = JsonObject>(
     method: string,
     fn: (o: import('./transport.js').CallOptions, req: OrganizationsRequest) => Promise<unknown>,
-    fields: Fields<OrganizationsRequest> = {},
-    idempotent = false
+    fields: Fields<OrganizationsRequest> = {}
   ): Promise<T> {
     const req = create(OrganizationsRequestSchema, fields);
-    return decode<T>((await this.client.control(method, o => fn(o, req), { idempotent })) as never);
+    return decode<T>((await this.client.control(method, o => fn(o, req))) as never);
   }
 
   list(): Promise<JsonObject[]> {
     return this.send(
       'list_organizations',
       (o, r) => this.client.backend.organizations.listOrganizations(r, o),
-      {},
-      true
+      {}
     );
   }
   members(): Promise<JsonObject[]> {
     return this.send(
       'list_members',
       (o, r) => this.client.backend.organizations.listMembers(r, o),
-      {},
-      true
+      {}
     );
   }
   roles(): Promise<JsonObject[]> {
-    return this.send(
-      'list_roles',
-      (o, r) => this.client.backend.organizations.listRoles(r, o),
-      {},
-      true
-    );
+    return this.send('list_roles', (o, r) => this.client.backend.organizations.listRoles(r, o), {});
   }
   invites(): Promise<JsonObject[]> {
     return this.send(
       'list_invites',
       (o, r) => this.client.backend.organizations.listInvites(r, o),
-      {},
-      true
+      {}
     );
   }
   invite(email: string, roleId: string): Promise<JsonObject> {
@@ -123,9 +114,7 @@ export class Usage {
     fields: Fields<UsageRequest>
   ): Promise<JsonObject> {
     const req = create(UsageRequestSchema, fields);
-    return decode(
-      (await this.client.control(method, o => fn(o, req), { idempotent: true })) as never
-    );
+    return decode((await this.client.control(method, o => fn(o, req))) as never);
   }
 
   /** Organization totals. */
@@ -180,11 +169,10 @@ export class Billing {
   private async send<T = JsonObject>(
     method: string,
     fn: (o: import('./transport.js').CallOptions, req: BillingRequest) => Promise<unknown>,
-    fields: Fields<BillingRequest> = {},
-    idempotent = true
+    fields: Fields<BillingRequest> = {}
   ): Promise<T> {
     const req = create(BillingRequestSchema, fields);
-    return decode<T>((await this.client.control(method, o => fn(o, req), { idempotent })) as never);
+    return decode<T>((await this.client.control(method, o => fn(o, req))) as never);
   }
 
   usage(options: { from?: string; to?: string } = {}): Promise<JsonObject> {
@@ -220,8 +208,7 @@ export class Billing {
     return this.send(
       'create_portal_session',
       (o, r) => this.client.backend.billing.createPortalSession(r, o),
-      options,
-      false
+      options
     );
   }
   /** A checkout URL for a plan. Nothing is charged until it is completed. */
@@ -232,17 +219,13 @@ export class Billing {
     return this.send(
       'create_checkout_session',
       (o, r) => this.client.backend.billing.createCheckoutSession(r, o),
-      { planId, ...options },
-      false
+      { planId, ...options }
     );
   }
   redeemCoupon(code: string): Promise<JsonObject> {
-    return this.send(
-      'redeem_coupon',
-      (o, r) => this.client.backend.billing.redeemCoupon(r, o),
-      { code },
-      false
-    );
+    return this.send('redeem_coupon', (o, r) => this.client.backend.billing.redeemCoupon(r, o), {
+      code,
+    });
   }
 }
 
@@ -269,14 +252,11 @@ export class OrganizationLimits {
   constructor(private readonly client: Zeish) {}
 
   async get(): Promise<Limits> {
-    const resp = await this.client.control(
-      'get_organization_limits',
-      o =>
-        this.client.backend.limits.getOrganizationLimits(
-          create(GetOrganizationLimitsRequestSchema),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.client.control('get_organization_limits', o =>
+      this.client.backend.limits.getOrganizationLimits(
+        create(GetOrganizationLimitsRequestSchema),
+        o
+      )
     );
     return limits(resp.limits);
   }
@@ -304,10 +284,8 @@ export class OrganizationLimits {
       throw new TypeError('nothing to update; pass at least one field');
     }
     const req = create(UpdateOrganizationLimitsRequestSchema, fields);
-    const resp = await this.client.control(
-      'update_organization_limits',
-      o => this.client.backend.limits.updateOrganizationLimits(req, o),
-      { idempotent: false }
+    const resp = await this.client.control('update_organization_limits', o =>
+      this.client.backend.limits.updateOrganizationLimits(req, o)
     );
     return limits(resp.limits);
   }
@@ -323,9 +301,9 @@ export class Audit {
       offset: options.offset ?? 0,
     });
     return decode(
-      (await this.client.control('get_logs', o => this.client.backend.audit.getLogs(req, o), {
-        idempotent: true,
-      })) as never
+      (await this.client.control('get_logs', o =>
+        this.client.backend.audit.getLogs(req, o)
+      )) as never
     );
   }
 }
@@ -337,10 +315,8 @@ export class Users {
   /** The user the credential belongs to. */
   async current(): Promise<JsonObject> {
     return decode(
-      (await this.client.control(
-        'get_current_user',
-        o => this.client.backend.users.getCurrentUser(create(GetCurrentUserRequestSchema), o),
-        { idempotent: true }
+      (await this.client.control('get_current_user', o =>
+        this.client.backend.users.getCurrentUser(create(GetCurrentUserRequestSchema), o)
       )) as never
     );
   }
@@ -353,10 +329,8 @@ export class Auth {
   /** The permissions the credential holds in its organization. */
   async checkPermissions(): Promise<JsonObject> {
     return decode(
-      (await this.client.control(
-        'check_permissions',
-        o => this.client.backend.auth.checkPermissions(create(AuthRequestSchema), o),
-        { idempotent: true }
+      (await this.client.control('check_permissions', o =>
+        this.client.backend.auth.checkPermissions(create(AuthRequestSchema), o)
       )) as never
     );
   }
@@ -376,32 +350,29 @@ export class Support {
   private async ticket(
     method: 'listTickets' | 'getTicket' | 'createTicket' | 'replyTicket' | 'resolveTicket',
     context: string,
-    idempotent: boolean,
     fields: Fields<SupportRequest> = {}
   ): Promise<JsonObject> {
     return decode(
-      (await this.client.control(
-        context,
-        o => this.client.backend.support[method](create(SupportRequestSchema, fields), o),
-        { idempotent }
+      (await this.client.control(context, o =>
+        this.client.backend.support[method](create(SupportRequestSchema, fields), o)
       )) as never
     );
   }
 
   /** Your tickets (the server wraps them as `{ tickets: [...] }`). */
   async list(): Promise<JsonObject[]> {
-    const body = await this.ticket('listTickets', 'list_tickets', true);
+    const body = await this.ticket('listTickets', 'list_tickets');
     return (body.tickets as JsonObject[] | undefined) ?? [];
   }
 
   /** A ticket with its messages. */
   get(ticketId: string): Promise<JsonObject> {
-    return this.ticket('getTicket', 'get_ticket', true, { ticketId });
+    return this.ticket('getTicket', 'get_ticket', { ticketId });
   }
 
   /** Open a ticket, optionally about one sandbox. */
   create(subject: string, body: string, options: { sandboxId?: string } = {}): Promise<JsonObject> {
-    return this.ticket('createTicket', 'create_ticket', false, {
+    return this.ticket('createTicket', 'create_ticket', {
       subject,
       body,
       sandboxId: options.sandboxId ?? '',
@@ -409,11 +380,11 @@ export class Support {
   }
 
   reply(ticketId: string, body: string): Promise<JsonObject> {
-    return this.ticket('replyTicket', 'reply_ticket', false, { ticketId, body });
+    return this.ticket('replyTicket', 'reply_ticket', { ticketId, body });
   }
 
   resolve(ticketId: string): Promise<JsonObject> {
-    return this.ticket('resolveTicket', 'resolve_ticket', false, { ticketId });
+    return this.ticket('resolveTicket', 'resolve_ticket', { ticketId });
   }
 
   /**
@@ -431,33 +402,27 @@ export class Support {
     const fileName = options.fileName ?? (typeof file === 'string' ? basename(file) : undefined);
     if (!fileName) throw new TypeError('fileName is required when passing bytes');
     return decode(
-      (await this.client.control(
-        'upload_attachment',
-        o =>
-          this.client.backend.support.uploadAttachment(
-            create(UploadSupportAttachmentRequestSchema, {
-              ticketId,
-              messageId,
-              fileName,
-              content,
-            }),
-            o
-          ),
-        { idempotent: false }
+      (await this.client.control('upload_attachment', o =>
+        this.client.backend.support.uploadAttachment(
+          create(UploadSupportAttachmentRequestSchema, {
+            ticketId,
+            messageId,
+            fileName,
+            content,
+          }),
+          o
+        )
       )) as never
     );
   }
 
   /** Fetch an attachment (its id is in `get`). */
   async download(attachmentId: string): Promise<SupportFile> {
-    const resp = await this.client.control(
-      'download_attachment',
-      o =>
-        this.client.backend.support.downloadAttachment(
-          create(DownloadSupportAttachmentRequestSchema, { attachmentId }),
-          o
-        ),
-      { idempotent: true }
+    const resp = await this.client.control('download_attachment', o =>
+      this.client.backend.support.downloadAttachment(
+        create(DownloadSupportAttachmentRequestSchema, { attachmentId }),
+        o
+      )
     );
     return { fileName: resp.fileName, contentType: resp.contentType, content: resp.content };
   }

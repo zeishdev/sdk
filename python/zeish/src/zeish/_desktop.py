@@ -271,14 +271,10 @@ class AsyncDesktop:
     def __init__(self, access: _DataAccess) -> None:
         self._access = access
 
-    async def _call(
-        self, method: str, request: object, idempotent: bool = True, owner_token: str = ""
-    ):
+    async def _call(self, method: str, request: object, owner_token: str = ""):
         # An owned (fork) display also needs the owner token, or the call is denied.
         extra = {"x-zeish-window-owner": owner_token} if owner_token else None
-        return await self._access.unary(
-            "desktop", method, request, idempotent=idempotent, extra_headers=extra
-        )
+        return await self._access.unary("desktop", method, request, extra_headers=extra)
 
     async def capabilities(
         self, display: str = "d1", *, owner_token: str = ""
@@ -321,7 +317,6 @@ class AsyncDesktop:
                 description=description,
                 bind_unmapped_characters=bind_unmapped_characters,
             ),
-            idempotent=False,
             owner_token=owner_token,
         )
         return ActionsResult(
@@ -360,7 +355,6 @@ class AsyncDesktop:
         await self._call(
             "set_clipboard",
             pb.SetClipboardRequest(display=display, text=text),
-            idempotent=True,
             owner_token=owner_token,
         )
 
@@ -378,7 +372,6 @@ class AsyncDesktop:
             pb.OpenDesktopSessionRequest(
                 scope=scope, owner_token=owner_token, viewport_width=w, viewport_height=h
             ),
-            idempotent=False,
         )
         return _session(r.session)
 
@@ -398,7 +391,6 @@ class AsyncDesktop:
         await self._call(
             "close_desktop_session",
             pb.CloseDesktopSessionRequest(display=display, owner_token=owner_token),
-            idempotent=True,
         )
 
     async def prepare_browser(self, display: str = "d1", *, owner_token: str = "") -> BrowserStatus:
@@ -406,7 +398,6 @@ class AsyncDesktop:
         r = await self._call(
             "prepare_browser",
             pb.PrepareBrowserRequest(display=display),
-            idempotent=False,
             owner_token=owner_token,
         )
         return BrowserStatus(
@@ -419,7 +410,6 @@ class AsyncDesktop:
         r = await self._call(
             "new_window",
             pb.NewWindowRequest(display=display, url=url),
-            idempotent=False,
             owner_token=owner_token,
         )
         return BrowserStatus(True, True, r.cdp_port, r.cdp_ws_url)
@@ -429,7 +419,6 @@ class AsyncDesktop:
         r = await self._call(
             "navigate_url",
             pb.NavigateUrlRequest(display=display, url=url),
-            idempotent=False,
             owner_token=owner_token,
         )
         return r.target_id
@@ -446,6 +435,5 @@ class AsyncDesktop:
         await self._call(
             "close_browser",
             pb.CloseBrowserRequest(display=display),
-            idempotent=True,
             owner_token=owner_token,
         )

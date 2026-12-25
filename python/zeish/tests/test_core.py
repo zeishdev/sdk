@@ -196,7 +196,7 @@ async def test_upload_works_when_the_workspace_loses_data(
 async def test_large_upload_is_sent_in_pieces(
     fake: FakeBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("zeish._files._WRITE", 1 << 20)
+    monkeypatch.setattr("zeish._files.UPLOAD_WRITE_BYTES", 1 << 20)
     (tmp_path / "big").write_bytes(os.urandom((5 << 20) + 7))
     async with _client(fake) as z:
         sb = await z.sandboxes.create(template="t")
@@ -221,14 +221,15 @@ async def test_cancelled_call_ends_as_cancelled(
         monkeypatch.setattr(FakeExec, "start", hang)
         monkeypatch.setattr(FakeData, "write_file_stream", hang)
         for call in (sb.exec.start("true"), sb.files.write("a", b"a")):
-            with pytest.raises(TimeoutError):
+            # Python 3.10 has its own class for this; later versions use the builtin.
+            with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(call, 0.05)
 
 
 async def test_input_fails_when_nothing_reads_it(
     fake: FakeBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("zeish._exec._STDIN_STALL", 0.2)
+    monkeypatch.setattr("zeish._exec.STDIN_STALL", 0.2)
     async with _client(fake) as z:
         sb = await z.sandboxes.create(template="t")
         job = await sb.exec.start("sleep 30")
@@ -308,7 +309,7 @@ async def test_another_system_becomes_ready_and_refuses_what_needs_linux(
 async def test_another_system_transfers_through_the_workspace(
     fake: FakeBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("zeish._files._WRITE", 1 << 20)
+    monkeypatch.setattr("zeish._files.UPLOAD_WRITE_BYTES", 1 << 20)
     src, back = tmp_path / "src", tmp_path / "back"
     names = ("with space.txt", "grüße 日本語.txt", "sub/deeper/blob.bin", "sub/empty.txt")
     contents = dict(zip(names, (b"a", b"b", os.urandom(3 * (1 << 20) + 7), b""), strict=True))
@@ -541,7 +542,7 @@ def test_explicit_bearer_overrides_ambient_api_key(
 
     assert zeish.ClientOptions.resolve(bearer_token="explicit").auth_headers() == {
         "authorization": "Bearer explicit",
-        "x-zeish-client": "python",
+        "x-zeish-client": f"python/{zeish.__version__}",
     }
     assert zeish.ClientOptions.resolve(api_key="explicit").auth_headers()["x-api-key"] == "explicit"
     with pytest.raises(ValueError, match="either api_key= or bearer_token="):
