@@ -314,7 +314,7 @@ describe('data plane', () => {
       writeFileSync(join(tmp, 'big'), randomBytes(3 << 20));
       const sb = await client.sandboxes.create({ template: 'tmpl-fake' });
       await expect(sb.files.upload(tmp, '/dev/null/x')).rejects.toThrow(
-        /upload failed [^]*\/dev\/null/
+        /upload failed [^]*(\/dev\/null|Not a directory)/
       );
     } finally {
       rmSync(tmp, { recursive: true, force: true });

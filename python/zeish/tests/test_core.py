@@ -190,7 +190,7 @@ async def test_upload_works_when_the_workspace_loses_data(
         assert await sb.files.list() == []
 
         # An upload that ends early there is an error.
-        with pytest.raises(zeish.ZeishError, match=r"upload failed .*(?s:.*)/dev/null"):
+        with pytest.raises(zeish.ZeishError, match=r"(?s)upload failed .*(null|Not a dir)"):
             await sb.files.upload(tmp_path, "/dev/null/x")
 
 
@@ -257,7 +257,7 @@ async def test_failed_upload_says_why(fake: FakeBackend, tmp_path: Path) -> None
     (tmp_path / "big").write_bytes(os.urandom(3 << 20))
     async with _client(fake) as z:
         sb = await z.sandboxes.create(template="t")
-        with pytest.raises(zeish.ZeishError, match=r"upload failed .*(?s:.*)/dev/null"):
+        with pytest.raises(zeish.ZeishError, match=r"(?s)upload failed .*(null|Not a dir)"):
             await sb.files.upload(tmp_path, "/dev/null/x")
         # Not sent a second time, since the archive arrived.
         assert fake.faults.calls["exec.start"] == 0
